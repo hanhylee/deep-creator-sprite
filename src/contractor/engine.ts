@@ -260,6 +260,7 @@ Check ALL FOUR gates:
 3. Does it include a concrete observation, a genuine limitation/tradeoff, and zero confidential red-line leaks?
 4. Is total word count inside ${minWords}–${maxWords} words (current: ${wc} words)?
 
+Return strict JSON:
 If ALL FOUR pass, return { "pass": true, "issues": [] }.
 If ANY fail, return { "pass": false, "issues": ["..."], "revisedBeats": [ /* exact 5 beats fixed to pass all 4 gates */ ] }.`,
     user: `${evidenceBlock}\n\nRED LINES:\n${redLines || "- none"}\n\nCURRENT BEATS:\n${JSON.stringify(beats, null, 2)}`,
@@ -968,9 +969,20 @@ async function callOpenRouterWithTools(params: {
     body.tools = params.tools;
     body.tool_choice = "auto";
   }
+  const messages = params.messages.map((m) => ({ ...m }));
   if (params.jsonMode) {
     body.response_format = { type: "json_object" };
+    const hasJsonWord = messages.some((m) => typeof m.content === "string" && /json/i.test(m.content));
+    if (!hasJsonWord) {
+      const sys = messages.find((m) => m.role === "system");
+      if (sys && typeof sys.content === "string") {
+        sys.content = `${sys.content}\nReturn a valid JSON object.`;
+      } else {
+        messages.unshift({ role: "system", content: "Return a valid JSON object." });
+      }
+    }
   }
+  body.messages = messages;
 
   const doFetch = () =>
     gatewayFetch("openrouter", "/v1/chat/completions", {
