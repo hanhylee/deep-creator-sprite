@@ -198,15 +198,16 @@ describe("Deterministic Multi-Tenant Privacy, Contractor Lifecycle & Recovery", 
         content: "Client agrees to $500 total for 1x 45s video with 30-day paid usage rights.",
         sourceThreadId: threadIdA,
       },
-      // Paraphrase of the same agreement MUST be deduped!
+      // Paraphrase of the same agreement MUST be deduped even across categories!
       {
-        category: "commitment",
-        content: "Client confirms the agreed rate of $500 total for a 45-second video with 30-day paid usage rights.",
+        category: "verified_fact",
+        slotKey: "custom_other_slot",
+        content: "Agreed rate is $500 total ($350 base + $150 30-day paid usage) for one 45s cut.",
         sourceThreadId: threadIdA,
       },
     ]);
     const activePts = storeA.listTalkingPoints(20, false);
-    const commercialActive = activePts.filter((p) => p.category === "commitment");
+    const commercialActive = activePts.filter((p) => p.slotKey === "commercial:primary_terms");
     expect(commercialActive.length).toBe(1);
     expect(commercialActive[0].content).toContain("$500");
     // Provenance retained in superseded history

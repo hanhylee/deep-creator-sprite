@@ -664,11 +664,11 @@ export async function handleRequest(req: Request): Promise<Response> {
           if (store.getThread(deliverable.threadId)) {
             const label =
               deliverable.status === "brief_locked"
-                ? `Brief locked for "${deliverable.title}" (${deliverable.minDurationSec}-${deliverable.maxDurationSec}s window). Hit **Start Production** whenever you want me to capture live receipts and cut v${deliverable.version}.`
+                ? `Brief locked for "${deliverable.title}" (${deliverable.minDurationSec}-${deliverable.maxDurationSec}s window). Hit Start Production whenever you want me to capture live receipts and cut v${deliverable.version}.`
                 : deliverable.status === "revision_requested"
-                  ? `Got your revision notes for "${deliverable.title}" v${deliverable.version}: "${deliverable.revisionNotes}". Ready to cut v${deliverable.version + 1} whenever you trigger Re-render.`
+                  ? `Got your revision notes for "${deliverable.title}" v${deliverable.version}: "${deliverable.revisionNotes}". Ready to cut v${deliverable.version + 1} whenever you trigger Render Revision.`
                   : deliverable.status === "approved"
-                    ? `Deliverable "${deliverable.title}" (v${deliverable.version}) is officially **approved**! Thanks for working together.`
+                    ? `Deliverable "${deliverable.title}" (v${deliverable.version}) is officially approved! Thanks for working together.`
                     : `Deliverable "${deliverable.title}" moved to ${deliverable.status}.`;
             store.appendMessage({
               threadId: deliverable.threadId,

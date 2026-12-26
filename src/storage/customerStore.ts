@@ -263,15 +263,16 @@ function jaccardSimilarity(a: string, b: string): number {
 
 function inferSlotKey(category: TalkingPoint["category"], content: string): string {
   const low = content.toLowerCase();
-  if (
-    category === "commitment" &&
-    (/\$\d+/.test(low) || /\b(rate|budget|quote|usage rights|paid ads|paid usage)\b/.test(low))
-  ) {
-    return "commercial:primary_terms";
-  }
-  if (/\b(confidential|nda|secret|under wraps|strictly between|do not reveal|never reveal)\b/.test(low)) {
+  // Canonicalize confidential codenames regardless of LLM-picked category/slotKey
+  if (/\b(confidential|nda|secret|under wraps|strictly between|do not reveal|never reveal|excluded from)\b/.test(low)) {
     const codeMatch = content.match(/\b[A-Z][A-Z0-9_]{4,}\b/);
     return codeMatch ? `confidential:${codeMatch[0].toLowerCase()}` : "confidential:general";
+  }
+  // Canonicalize primary commercial rate/usage terms regardless of LLM-picked category
+  if (
+    (/\$\d+/.test(low) && /\b(rate|budget|quote|usage|paid ad|paid usage|organic|base)\b/.test(low))
+  ) {
+    return "commercial:primary_terms";
   }
   if (
     category === "red_line" &&
@@ -709,13 +710,14 @@ export class CustomerStore {
     for (const pt of points) {
       const clean = pt.content.trim();
       if (!clean) continue;
-      const slotKey = (pt.slotKey || inferSlotKey(pt.category, clean)).trim().toLowerCase();
+      const inferred = inferSlotKey(pt.category, clean);
+      const slotKey = (inferred || pt.slotKey || "").trim().toLowerCase();
 
-      // Skip exact or high-overlap paraphrases already active
+      // Skip exact or high-overlap paraphrases already active (including cross-category paraphrases)
       const duplicate = active.find(
         (ex) =>
           ex.content.toLowerCase().trim() === clean.toLowerCase() ||
-          (ex.category === pt.category && jaccardSimilarity(ex.content, clean) >= 0.52),
+          jaccardSimilarity(ex.content, clean) >= 0.52,
       );
       if (duplicate) continue;
 
