@@ -306,7 +306,12 @@ export function normalizeTalkingPointCategory(
 function inferSlotKey(category: string, content: string): string {
   const low = content.toLowerCase();
   // Canonicalize confidential codenames regardless of LLM-picked category/slotKey
-  if (/\b(confidential|nda|secret|under wraps|strictly between|do not reveal|never reveal|excluded from|keep.*private)\b/.test(low)) {
+  // Note: avoid bare `\bsecret\b` so technical terms like "zero-secret connectors" never false-match!
+  if (
+    /\b(confidential|nda|under wraps|strictly between|do not reveal|never reveal|excluded from|keep.*private|keep.*secret|top secret|trade secret)\b/.test(
+      low,
+    )
+  ) {
     const codeMatch = content.match(/\b[A-Z][A-Z0-9_]{4,}\b/);
     return codeMatch ? `confidential:${codeMatch[0].toLowerCase()}` : "confidential:general";
   }

@@ -215,14 +215,27 @@ describe("Deterministic Multi-Tenant Privacy, Contractor Lifecycle & Recovery", 
         sourceThreadId: threadIdA,
       },
     ]);
+    // Technical phrase "zero-secret connectors" MUST NOT false-match confidential/red_line!
+    storeA.addTalkingPoints([
+      {
+        category: "verified_fact",
+        content: "Video highlights Fly.io's zero-secret connectors without credential exposure.",
+        sourceThreadId: threadIdA,
+      },
+    ]);
     const activePts = storeA.listTalkingPoints(20, false);
     const commercialActive = activePts.filter((p) => p.slotKey === "commercial:primary_terms");
     expect(commercialActive.length).toBe(1);
     expect(commercialActive[0].category).toBe("commitment");
     expect(commercialActive[0].content).toContain("$500");
-    const confidentialActive = activePts.filter((p) => p.content.includes("SECRET_ALPHA_777"));
+    const confidentialActive = activePts.filter(
+      (p) => p.content.includes("SECRET_ALPHA_777") || p.slotKey.startsWith("confidential:"),
+    );
     expect(confidentialActive.length).toBe(1);
     expect(confidentialActive[0].category).toBe("red_line");
+    const zeroSecretPt = activePts.find((p) => p.content.includes("zero-secret connectors"));
+    expect(zeroSecretPt?.category).toBe("verified_fact");
+    expect(zeroSecretPt?.slotKey).toBe("");
     // Provenance retained in superseded history
     const allPts = storeA.listTalkingPoints(20, true);
     expect(allPts.some((p) => p.status === "superseded")).toBe(true);
