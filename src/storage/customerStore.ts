@@ -243,7 +243,7 @@ export function getTenantPineconeNamespace(customerId: string): string {
 function tokenizeForSimilarity(text: string): Set<string> {
   const stop = new Set([
     "the", "and", "for", "with", "that", "this", "from", "into", "about",
-    "will", "are", "was", "has", "have", "client", "chloe", "creator",
+    "will", "are", "was", "has", "have", "client", "creator",
     "video", "agreed", "agrees", "confirms", "confirmed", "rate", "total",
   ]);
   const words = text

@@ -430,8 +430,8 @@ export function parseCookie(req: Request, name: string): string | null {
 
 /**
  * Signed Proxy Authentication (for commercial billing gateways like Cloudflare Workers + D1).
- * ONLY active when `process.env.SPRITE_GATEWAY_SECRET` is configured.
- * Header format: `X-Chloe-Proxy-Auth: <base64url(json)>.<base64url(hmac-sha256)>`
+ * ONLY active when `SPRITE_GATEWAY_SECRET` (env or `data/.gateway.secret`) is configured.
+ * Header format: `X-Creator-Proxy-Auth: <base64url(json)>.<base64url(hmac-sha256)>`
  * Payload: `{ customerId, email, brandName, ts }` (60s replay window).
  */
 export function signProxyAuthHeader(
@@ -489,12 +489,12 @@ export function verifyProxyAuthHeader(
 /**
  * Deterministic Authentication Extractor:
  * Resolves verified customer identity ONLY from:
- * 1. HMAC-signed `X-Chloe-Proxy-Auth` (when `SPRITE_GATEWAY_SECRET` is configured), OR
+ * 1. HMAC-signed `X-Creator-Proxy-Auth` (when `SPRITE_GATEWAY_SECRET` is configured), OR
  * 2. Cryptographically signed Bearer token / HttpOnly cookie.
  * NEVER trusts unsigned X-Customer-Id, query params, or JSON body fields.
  */
 export async function authenticateRequest(req: Request): Promise<AuthContext | null> {
-  const proxyHeader = req.headers.get("x-chloe-proxy-auth");
+  const proxyHeader = req.headers.get("x-creator-proxy-auth");
   if (proxyHeader) {
     const gatewaySecret = await getGatewaySecret();
     const proxyVerified = verifyProxyAuthHeader(proxyHeader, gatewaySecret);
@@ -507,7 +507,7 @@ export async function authenticateRequest(req: Request): Promise<AuthContext | n
     const verified = await verifyToken(tok);
     if (verified) return verified;
   }
-  const cookieTok = parseCookie(req, "chloe_session");
+  const cookieTok = parseCookie(req, "creator_session");
   if (cookieTok) {
     const verified = await verifyToken(cookieTok);
     if (verified) return verified;
@@ -527,7 +527,7 @@ export function isHttpsRequest(req: Request): boolean {
 
 export function buildSessionCookieHeader(token: string, secure = false): string {
   const parts = [
-    `chloe_session=${encodeURIComponent(token)}`,
+    `creator_session=${encodeURIComponent(token)}`,
     "Path=/",
     "HttpOnly",
     "SameSite=Strict",
@@ -539,7 +539,7 @@ export function buildSessionCookieHeader(token: string, secure = false): string 
 
 export function buildClearCookieHeader(secure = false): string {
   const parts = [
-    "chloe_session=",
+    "creator_session=",
     "Path=/",
     "HttpOnly",
     "SameSite=Strict",

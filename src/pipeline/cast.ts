@@ -87,6 +87,47 @@ export const CAST_ROOT = path.resolve(
   process.env.CAST_ROOT || path.join(process.cwd(), "cast"),
 );
 
+function getDataRoot(): string {
+  return path.resolve(process.env.DATA_ROOT || path.join(process.cwd(), "data"));
+}
+
+/**
+ * Resolves the active creator persona ID for this Sprite instance:
+ * 1. `process.env.CREATOR_PERSONA_ID` (explicit env override)
+ * 2. `<DATA_ROOT>/.active-persona` (persisted on Sprite disk across restarts/checkpoints)
+ * 3. Fallback: `"sample-creator"` (bundled open-source demo creator)
+ */
+export async function getActivePersonaId(): Promise<string> {
+  const fromEnv = process.env.CREATOR_PERSONA_ID?.trim();
+  if (fromEnv && /^[a-z0-9][a-z0-9_-]{1,63}$/i.test(fromEnv)) {
+    return fromEnv;
+  }
+  const activeFile = path.join(getDataRoot(), ".active-persona");
+  try {
+    const raw = (await fs.readFile(activeFile, "utf-8")).trim();
+    if (raw && /^[a-z0-9][a-z0-9_-]{1,63}$/i.test(raw)) {
+      return raw;
+    }
+  } catch {}
+  return "sample-creator";
+}
+
+export async function setActivePersonaId(personaId: string): Promise<string> {
+  const clean = personaId.trim();
+  if (!/^[a-z0-9][a-z0-9_-]{1,63}$/i.test(clean)) {
+    throw new Error("Invalid personaId");
+  }
+  // Verify persona exists on disk
+  await loadCastProfile(clean);
+  const root = getDataRoot();
+  await fs.mkdir(root, { recursive: true });
+  await fs.writeFile(path.join(root, ".active-persona"), clean + "\n", {
+    encoding: "utf-8",
+    mode: 0o600,
+  });
+  return clean;
+}
+
 async function readTextIfExists(filePath: string): Promise<string> {
   try {
     return await fs.readFile(filePath, "utf-8");

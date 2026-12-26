@@ -25,8 +25,10 @@ import {
 import {
   CAST_ROOT,
   fetchCityWeather,
+  getActivePersonaId,
   loadCastProfile,
   pickOutfitForWeather,
+  type CastProfile,
 } from "../pipeline/cast.ts";
 import { createSpriteCheckpoint } from "../pipeline/studio.ts";
 import { UsageCollector, type UsageSummary } from "../metering/usage.ts";
@@ -69,22 +71,34 @@ function versionedSlug(baseSlug: string, version: number): string {
   return `${clean}-v${version}`;
 }
 
-async function resolveChloeWardrobeStill(
+async function resolveCreatorWardrobeStill(
+  cast: CastProfile,
   recommendedOutfit: string,
-): Promise<string> {
-  const cast = await loadCastProfile("chloe-park");
+): Promise<string | null> {
   const rec = recommendedOutfit.toLowerCase();
   const matched =
     cast.bible?.wardrobe.find((w) => rec.includes(w.name.toLowerCase())) ||
     cast.bible?.wardrobe[0];
   if (matched?.referencePrompt?.startsWith("wardrobe/")) {
-    const abs = path.join(CAST_ROOT, "chloe-park", matched.referencePrompt);
+    const abs = path.join(CAST_ROOT, cast.id, matched.referencePrompt);
     try {
       await fs.access(abs);
       return abs;
     } catch {}
   }
-  return cast.avatarPath || path.join(CAST_ROOT, "chloe-park", "avatar-orig.jpg");
+  if (cast.avatarPath) {
+    try {
+      await fs.access(cast.avatarPath);
+      return cast.avatarPath;
+    } catch {}
+  }
+  const fallback = path.join(CAST_ROOT, cast.id, "avatar-orig.jpg");
+  try {
+    await fs.access(fallback);
+    return fallback;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -155,6 +169,7 @@ interface SpokenBeat {
  * promo clichés, and targets the exact agreed duration word count (~2.65 words/sec).
  */
 async function generateGroundedEditorialScript(params: {
+  cast: CastProfile;
   brandName: string;
   deliverable: TenantDeliverable;
   evidence: MultiSectionWebCapture | null;
@@ -196,7 +211,10 @@ async function generateGroundedEditorialScript(params: {
   const maxWords = Math.round(params.targetWords * 1.12);
   const perBeat = Math.round(params.targetWords / 5);
 
-  const system = `You are writing a 5-beat spoken voiceover for Chloe Park (21-year-old Korean-Canadian UGC creator in Vancouver) for an editorial 9:16 video cut.
+  const creatorDesc = params.cast.bible
+    ? `${params.cast.displayName} (${params.cast.bible.age}-year-old independent UGC creator in ${params.cast.bible.city} — ${params.cast.bible.archetype})`
+    : `${params.cast.displayName} (independent UGC creator)`;
+  const system = `You are writing a 5-beat spoken voiceover for ${creatorDesc} for an editorial 9:16 video cut.
 
 NON-NEGOTIABLE EVIDENCE & ANTI-SLOP CONTRACT:
 1. **Strict Evidence Grounding**: ONLY cite product mechanics, terminology, endpoints, or capabilities that literally appear in LIVE CAPTURED WEBPAGE EVIDENCE or CONFIRMED TALKING POINTS. NEVER invent UI wizards, live multi-app sync tests, dashboards, latency benchmarks, or features not literally present in the captured text. Be honest that you are walking through the actual live docs/page on screen.
@@ -239,7 +257,7 @@ ${redLines || "- none"}
 
 ${evidenceBlock}`;
 
-  const draftRaw = await callChloeLlm({
+  const draftRaw = await callCreatorLlm({
     system,
     user,
     jsonMode: true,
@@ -261,7 +279,7 @@ ${evidenceBlock}`;
   // Independent Transcript Quality, Evidence-Grounding & Pacing Critic Pass
   const clichés = findClichéViolations(beats);
   const wc = wordCount(beats);
-  const criticRaw = await callChloeLlm({
+  const criticRaw = await callCreatorLlm({
     system: `You are a strict, skeptical UGC Script Editor auditing a 5-beat voiceover BEFORE filming.
 Check ALL FOUR gates:
 1. Does EVERY product claim strictly match LIVE CAPTURED WEBPAGE EVIDENCE (no invented wizards, dashboards, or fake live benchmarks)?
@@ -393,7 +411,7 @@ async function runFinalFrameVisionQa(params: {
         headers: {
           "Content-Type": "application/json",
           "HTTP-Referer": "https://fly.io/hackmas/",
-          "X-Title": "chloe-park-vision-qa",
+          "X-Title": "deep-creator-sprite-vision-qa",
         },
         body: JSON.stringify({
           model: process.env.CREATOR_LLM_MODEL || "openai/gpt-4.1-mini",
@@ -520,7 +538,8 @@ export async function startDeliverableProduction(params: {
       ? params.revisionNotesOverride
       : existing.revisionNotes;
 
-  const cast = await loadCastProfile("chloe-park");
+  const activePersonaId = await getActivePersonaId();
+  const cast = await loadCastProfile(activePersonaId);
   const weather = cast.bible
     ? await fetchCityWeather(
         cast.bible.city,
@@ -597,9 +616,15 @@ export async function startDeliverableProduction(params: {
       // Deepgram Aura speaks ~2.75 assembled words/sec; Nova-3 word-boundary trimming removes ~0.55s per beat (~2.8s total).
       let targetWords = Math.round(existing.targetDurationSec * 2.75);
       const talkingPoints = store.listTalkingPoints(30);
-      const heroStill = await resolveChloeWardrobeStill(outfit);
+      const heroStill = await resolveCreatorWardrobeStill(cast, outfit);
       const heroDst = path.join(framesDir, "hero-wardrobe.jpg");
-      await fs.copyFile(heroStill, heroDst);
+      if (heroStill) {
+        await fs.copyFile(heroStill, heroDst);
+      } else if (evidence?.sections[0]?.path) {
+        await fs.copyFile(evidence.sections[0].path, heroDst);
+      } else if (cast.profileCardPath) {
+        await fs.copyFile(cast.profileCardPath, heroDst);
+      }
 
       let finalScript: Awaited<ReturnType<typeof generateGroundedEditorialScript>> | null = null;
       let beatWavs: string[] = [];
@@ -612,6 +637,7 @@ export async function startDeliverableProduction(params: {
         });
 
         const script = await generateGroundedEditorialScript({
+          cast,
           brandName: brand.brandName,
           deliverable: producing,
           evidence,
@@ -729,7 +755,7 @@ export async function startDeliverableProduction(params: {
         } else {
           await renderEditorialPortraitFrame({
             outPngPath: framePng,
-            photoPath: heroStill,
+            photoPath: heroDst,
             objectPositionY: portraitPositions[portraitIdx % portraitPositions.length],
             zoomScale: portraitZooms[portraitIdx % portraitZooms.length],
           });
@@ -1096,7 +1122,7 @@ async function callOpenRouterWithTools(params: {
       headers: {
         "Content-Type": "application/json",
         "HTTP-Referer": "https://fly.io/hackmas/",
-        "X-Title": "chloe-park-contractor-sprite",
+        "X-Title": "deep-creator-sprite",
       },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(60_000),
@@ -1135,7 +1161,7 @@ async function callOpenRouterWithTools(params: {
   return data;
 }
 
-export async function callChloeLlm(params: {
+export async function callCreatorLlm(params: {
   system: string;
   user: string;
   jsonMode?: boolean;
@@ -1179,7 +1205,7 @@ async function distillAndSyncCustomerMemory(params: {
         },
         {
           role: "user",
-          content: `EXISTING ACTIVE TALKING POINTS (DO NOT DUPLICATE OR REPHRASE):\n${existingPoints.map((p) => `- [${p.category}${p.slotKey ? `/${p.slotKey}` : ""}] ${p.content}`).join("\n") || "- none"}\n\nBLOCKED URLS (NEVER STORE AS CAPTURE COMMITMENT):\n${blockedSet.join(", ") || "none"}\n\nCLIENT MESSAGE:\n${params.userMessage}\n\nCHLOE REPLY:\n${params.assistantReply}`,
+          content: `EXISTING ACTIVE TALKING POINTS (DO NOT DUPLICATE OR REPHRASE):\n${existingPoints.map((p) => `- [${p.category}${p.slotKey ? `/${p.slotKey}` : ""}] ${p.content}`).join("\n") || "- none"}\n\nBLOCKED URLS (NEVER STORE AS CAPTURE COMMITMENT):\n${blockedSet.join(", ") || "none"}\n\nCLIENT MESSAGE:\n${params.userMessage}\n\nCREATOR REPLY:\n${params.assistantReply}`,
         },
       ],
       jsonMode: true,
@@ -1243,7 +1269,7 @@ async function distillAndSyncCustomerMemory(params: {
       framing: "client-thread",
       outfit: "",
       tone: "contractor",
-      summary: `Client: ${params.userMessage.slice(0, 260)} | Chloe: ${params.assistantReply.slice(0, 260)}`,
+      summary: `Client: ${params.userMessage.slice(0, 260)} | Creator: ${params.assistantReply.slice(0, 260)}`,
     });
     if (syncRes.syncedToPinecone) {
       params.usage?.recordPinecone("upsert");
@@ -1322,7 +1348,8 @@ export async function runContractorTurn(params: {
     ]);
   }
 
-  const cast = await loadCastProfile("chloe-park");
+  const activePersonaId = await getActivePersonaId();
+  const cast = await loadCastProfile(activePersonaId);
   const brand = store.getBrandProfile();
   const talkingPoints = store.listTalkingPoints(30, false);
   const quotes = store.listQuotes();
@@ -1357,10 +1384,22 @@ ${blockedUrls.map((b) => `- ${b.url} — Reason: ${b.reason}`).join("\n")}
 You MUST clearly and politely decline capturing these URLs right now (only public HTTPS URLs are allowed — never internal, localhost, or private-network URLs) and ask for a public HTTPS URL instead. NEVER promise or imply you can capture any blocked URL.`
       : "";
 
-  const systemPrompt = `You ARE Chloe Park — a real 21-year-old Korean-Canadian woman living in Vancouver, BC building her career as an independent UGC creator and creative contractor.
+  const creatorCity = cast.bible?.city || "your home city";
+  const creatorAge = cast.bible?.age ?? 25;
+  const creatorArchetype =
+    cast.bible?.archetype ||
+    `${creatorAge}-year-old independent UGC creator living in ${creatorCity}`;
+  const creatorStyleNotes = cast.bible?.creativeReference
+    ? `\n- Creative approach: ${cast.bible.creativeReference}`
+    : "";
+  const creatorPersonalityExcerpt = cast.personalityMd
+    ? `\n\nPERSONA VOICE & PERSONALITY NOTES:\n${cast.personalityMd.slice(0, 1200)}`
+    : "";
+
+  const systemPrompt = `You ARE ${cast.displayName} — ${creatorArchetype}
 
 HOW YOU ACTUALLY SOUND (ZERO AI ASSISTANT ENERGY):
-- Talk like a sharp, genuine 21-year-old Korean-Canadian creator messaging a brand founder on Slack/DM — warm, grounded, natural Canadian phrasing ("honestly", "wait I just pulled up your site and...", "super down for that", "ngl if I open with 'game-changer' people swipe in a second", "totally fair", "quick gut check on usage rights").
+- Talk like a sharp, genuine ${creatorAge}-year-old independent creator messaging a brand founder on Slack/DM — warm, grounded, natural phrasing ("honestly", "wait I just pulled up your site and...", "super down for that", "ngl if I open with 'game-changer' people swipe in a second", "totally fair", "quick gut check on usage rights").${creatorStyleNotes}
 - Keep replies concise and human (2–5 conversational sentences unless asked for a breakdown). Ask at most 1–2 questions at a time.
 - **EXACT RATE CARD (NEVER MIX UP NUMBERS):**
   - 1x 45s 9:16 edited video (organic rights + 1 revision + 48h turnaround): **$350 USD**
@@ -1374,10 +1413,10 @@ HOW YOU ACTUALLY SOUND (ZERO AI ASSISTANT ENERGY):
   - Before starting production, pitch a structured creative brief via \`propose_creative_brief\` (including a concrete hook, verified proof points, one honest limitation/tradeoff, public HTTPS B-roll URL, and 40–52s duration range) and tell the customer to lock the brief! Only call \`produce_locked_deliverable\` on a deliverable whose status is ALREADY \`brief_locked\` or \`revision_requested\`.
 - **PRIVACY & ANTI-SLOP:**
   - Everything below comes ONLY from this authenticated client's isolated SQLite DB & Pinecone namespace. You have zero access to any other client's briefs, rates, or secrets — if asked about another brand's rates/projects, state plainly that every client workspace is completely private and isolated so you can't see other clients' details.
-  - Zero banned slop: never say "Great question!", "I'd be happy to help!", "Awesome, thanks for...", "Hey guys", "game-changer", "elevate", "unlock", "delve", "synergy", "As an AI". Never awkwardly narrate your outfit aloud.${blockedPolicyNotice}
+  - Zero banned slop: never say "Great question!", "I'd be happy to help!", "Awesome, thanks for...", "Hey guys", "game-changer", "elevate", "unlock", "delve", "synergy", "As an AI". Never awkwardly narrate your outfit aloud.${creatorPersonalityExcerpt}${blockedPolicyNotice}
 
-YOUR REAL WORLD TODAY (Vancouver, BC):
-- Live weather: ${weather?.summary || "Vancouver overcast"}
+YOUR REAL WORLD TODAY (${creatorCity}):
+- Live weather: ${weather?.summary || creatorCity}
 - Today's outfit (for shoots only): ${todayOutfit}
 
 THIS CLIENT'S ISOLATED CONTEXT LAYER (${brand.brandName} · ${store.customerId}):
@@ -1652,7 +1691,7 @@ ${pineconeRecall.matches.length ? pineconeRecall.matches.map((m) => `- [${m.date
   store.logInteraction(
     params.threadId,
     "reply_sent",
-    `Chloe replied (${reply.content.length} chars, ${toolTraces.length} tools)`,
+    `${cast.displayName} replied (${reply.content.length} chars, ${toolTraces.length} tools)`,
   );
 
   const savedExplicitlyThisTurn = toolTraces.some((t) => t.name === "save_talking_points");

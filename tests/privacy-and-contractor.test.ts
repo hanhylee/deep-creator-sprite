@@ -16,7 +16,7 @@ let scanMessageUrls: typeof import("../src/contractor/engine.ts").scanMessageUrl
 let startDeliverableProduction: typeof import("../src/contractor/engine.ts").startDeliverableProduction;
 
 beforeAll(async () => {
-  tmpDataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "chloe-tenant-test-"));
+  tmpDataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "creator-tenant-test-"));
   process.env.DATA_ROOT = tmpDataRoot;
   const srv = await import("../src/server/index.ts");
   handleRequest = srv.handleRequest;
@@ -529,7 +529,7 @@ describe("Deterministic Multi-Tenant Privacy, Contractor Lifecycle & Recovery", 
     expect(isBlockedHostname("fly.io")).toBe(false);
   });
 
-  test("meters exact raw microdollars and verifies HMAC-signed X-Chloe-Proxy-Auth", async () => {
+  test("meters exact raw microdollars and verifies HMAC-signed X-Creator-Proxy-Auth", async () => {
     const { UsageCollector, priceLlmMicros } = await import("../src/metering/usage.ts");
     const { signProxyAuthHeader, verifyProxyAuthHeader } = await import("../src/auth/tenants.ts");
 
@@ -577,13 +577,13 @@ describe("Deterministic Multi-Tenant Privacy, Contractor Lifecycle & Recovery", 
       const gwFile = path.join(process.env.DATA_ROOT!, ".gateway.secret");
       fs.writeFileSync(gwFile, secret + "\n", { mode: 0o600 });
       const proxied = await reqJson("/api/tenant/workspace", {
-        headers: { "X-Chloe-Proxy-Auth": validHdr },
+        headers: { "X-Creator-Proxy-Auth": validHdr },
       });
       expect(proxied.status).toBe(200);
       expect((proxied.json.isolation as Record<string, string>).customerId).toBe("cust_acme_1234abcd");
 
       const forged = await reqJson("/api/tenant/workspace", {
-        headers: { "X-Chloe-Proxy-Auth": signProxyAuthHeader({ customerId: "cust_acme_1234abcd", email: "a@acme.test", brandName: "Acme" }, "wrong-secret") },
+        headers: { "X-Creator-Proxy-Auth": signProxyAuthHeader({ customerId: "cust_acme_1234abcd", email: "a@acme.test", brandName: "Acme" }, "wrong-secret") },
       });
       expect(forged.status).toBe(401);
     } finally {

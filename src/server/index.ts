@@ -40,9 +40,11 @@ import { runProc } from "../media/assembler.ts";
 import {
   CAST_ROOT,
   fetchCityWeather,
+  getActivePersonaId,
   listPersonas,
   loadCastProfile,
   pickOutfitForWeather,
+  setActivePersonaId,
   regenerateProfileCard,
   saveCastProfile,
   type StructuredCastBible,
@@ -181,9 +183,11 @@ export async function handleRequest(req: Request): Promise<Response> {
         via: "context-public" as const,
         detail: "unavailable",
       }));
+      const activePersonaId = await getActivePersonaId();
       return json({
         status: "ok",
-        service: "chloe-park-contractor-sprite",
+        service: "deep-creator-sprite",
+        activePersonaId,
         zeroSecretsOnSprite: true,
         deterministicTenantIsolation: true,
         isolationModel: {
@@ -202,8 +206,41 @@ export async function handleRequest(req: Request): Promise<Response> {
     }
 
     // -----------------------------------------------------------------------
-    // 2. PUBLIC READ-ONLY CHLOE PARK PORTFOLIO & ORGANIC ACTIVITY
+    // 2. PUBLIC READ-ONLY CREATOR PORTFOLIO & ORGANIC ACTIVITY
     // -----------------------------------------------------------------------
+    if (pathname === "/api/creator/active" && req.method === "GET") {
+      const activePersonaId = await getActivePersonaId();
+      const cast = await loadCastProfile(activePersonaId);
+      const weather = cast.bible
+        ? await fetchCityWeather(
+            cast.bible.city,
+            cast.bible.latitude,
+            cast.bible.longitude,
+          ).catch(() => null)
+        : null;
+      return json({
+        activePersonaId,
+        id: cast.id,
+        displayName: cast.displayName,
+        hasAvatar: cast.hasAvatar,
+        hasProfileCard: cast.hasProfileCard,
+        bible: cast.bible,
+        voiceProfile: cast.voiceProfile,
+        weather,
+        recommendedOutfit: pickOutfitForWeather(cast, weather),
+      });
+    }
+
+    if (pathname === "/api/creator/active" && req.method === "POST") {
+      if (!(await authenticateOwner(req))) {
+        return json({ error: "Owner token required" }, 403);
+      }
+      const body = (await req.json().catch(() => ({}))) as { personaId?: string };
+      if (!body.personaId) return json({ error: "personaId is required" }, 400);
+      const activePersonaId = await setActivePersonaId(safeSegment(body.personaId));
+      return json({ ok: true, activePersonaId });
+    }
+
     if (pathname === "/api/cast" && req.method === "GET") {
       const ids = await listPersonas();
       const profiles = await Promise.all(ids.map((id) => loadCastProfile(id)));
@@ -790,7 +827,7 @@ export async function handleRequest(req: Request): Promise<Response> {
         topicQuery?: string;
       };
       const entry = await runAutonomousHeartbeat({
-        personaId: body.personaId ? safeSegment(body.personaId) : "chloe-park",
+        personaId: body.personaId ? safeSegment(body.personaId) : await getActivePersonaId(),
         brandName: body.brandName,
         topicQuery: body.topicQuery,
       });
@@ -850,7 +887,7 @@ export async function handleRequest(req: Request): Promise<Response> {
         prompt?: string;
       };
       const r = await createRoutine({
-        personaId: safeSegment(body.personaId || "chloe-park"),
+        personaId: safeSegment(body.personaId || (await getActivePersonaId())),
         name: body.name?.trim() || "Daily Weather + Research",
         schedule: body.schedule?.trim() || "0 15 * * *",
         prompt: body.prompt?.trim() || "Check live weather and local trends via Context.dev",
@@ -912,6 +949,6 @@ export function startServer(port = PORT) {
 if (import.meta.main) {
   const server = startServer(PORT);
   console.log(
-    `chloe-park-contractor-sprite listening on http://${server.hostname}:${server.port}`,
+    `deep-creator-sprite listening on http://${server.hostname}:${server.port}`,
   );
 }

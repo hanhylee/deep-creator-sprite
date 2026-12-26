@@ -2,7 +2,7 @@
   "name": "deep-creator-sprite",
   "version": "0.1.0",
   "private": false,
-  "description": "Chloe Park — Multi-Tenant Autonomous UGC Creator & Independent Contractor running on Fly.io Sprites with Zero-Secret Connectors (Context.dev, Deepgram, Pinecone, OpenRouter, GitHub, Buffer, Box), per-customer SQLite + Pinecone isolation, Playwright, and FFmpeg.",
+  "description": "Open-source multi-tenant autonomous UGC creator and independent contractor agent shell running on Fly.io Sprites with Zero-Secret Connectors (Context.dev, Deepgram, Pinecone, OpenRouter, GitHub, Buffer, Box), per-customer SQLite + Pinecone isolation, raw microdollar metering, Playwright, and FFmpeg.",
   "type": "module",
   "scripts": {
     "dev": "bun run --watch src/server/index.ts",
