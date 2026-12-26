@@ -264,6 +264,47 @@ export async function renderEditorialCover(params: {
  * Hides site navbars/headers/footers and frames the receipt cleanly in the upper-middle
  * safe area (y=160..1120) above lower-third kinetic captions.
  */
+async function attachPublicHttpsRouteGuard(page: {
+  route: (
+    url: string,
+    handler: (route: {
+      request: () => { url: () => string };
+      abort: (reason?: string) => Promise<void>;
+      continue: () => Promise<void>;
+    }) => Promise<void>,
+  ) => Promise<unknown>;
+}): Promise<void> {
+  // Per-capture DNS safety cache so every navigation, redirect, AND subresource enforces
+  // HTTPS-only + DNS-to-public-IP verification before Chromium fetches a single byte.
+  const hostSafetyCache = new Map<string, boolean>();
+  await page.route("**/*", async (route) => {
+    try {
+      const reqUrl = new URL(route.request().url());
+      if (reqUrl.protocol === "data:" || reqUrl.protocol === "blob:") {
+        return route.continue();
+      }
+      if (reqUrl.protocol !== "https:" || isBlockedHostname(reqUrl.hostname)) {
+        return route.abort("blockedbyclient");
+      }
+      const host = reqUrl.hostname.toLowerCase();
+      let safe = hostSafetyCache.get(host);
+      if (safe === undefined) {
+        try {
+          await assertSafePublicUrl(reqUrl.toString());
+          safe = true;
+        } catch {
+          safe = false;
+        }
+        hostSafetyCache.set(host, safe);
+      }
+      if (!safe) return route.abort("blockedbyclient");
+      return route.continue();
+    } catch {
+      return route.abort("blockedbyclient");
+    }
+  });
+}
+
 export async function captureWebBroll(params: {
   url: string;
   outPngPath: string;
@@ -281,21 +322,7 @@ export async function captureWebBroll(params: {
         "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
     });
     const page = await context.newPage();
-    // Block any subresource or redirect targeting internal/private hosts
-    await page.route("**/*", async (route) => {
-      try {
-        const reqUrl = new URL(route.request().url());
-        if (
-          (reqUrl.protocol !== "https:" && reqUrl.protocol !== "http:") ||
-          isBlockedHostname(reqUrl.hostname)
-        ) {
-          return route.abort("blockedbyclient");
-        }
-        return route.continue();
-      } catch {
-        return route.abort("blockedbyclient");
-      }
-    });
+    await attachPublicHttpsRouteGuard(page);
     await page.goto(safeUrl.toString(), {
       waitUntil: "domcontentloaded",
       timeout: 20_000,
@@ -356,20 +383,7 @@ export async function captureMultiSectionWebBroll(params: {
         "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
     });
     const page = await context.newPage();
-    await page.route("**/*", async (route) => {
-      try {
-        const reqUrl = new URL(route.request().url());
-        if (
-          (reqUrl.protocol !== "https:" && reqUrl.protocol !== "http:") ||
-          isBlockedHostname(reqUrl.hostname)
-        ) {
-          return route.abort("blockedbyclient");
-        }
-        return route.continue();
-      } catch {
-        return route.abort("blockedbyclient");
-      }
-    });
+    await attachPublicHttpsRouteGuard(page);
     await page.goto(safeUrl.toString(), {
       waitUntil: "domcontentloaded",
       timeout: 22_000,
@@ -388,10 +402,14 @@ export async function captureMultiSectionWebBroll(params: {
 
     const pageTitle = await page.title();
     const extracted = await page.evaluate(() => {
-      const headings = Array.from(document.querySelectorAll("h1, h2, h3"))
+      const headingEls = Array.from(document.querySelectorAll("h1, h2, h3"));
+      const headings = headingEls
         .map((el) => (el.textContent || "").replace(/\s+/g, " ").trim())
         .filter((t) => t.length >= 4 && t.length <= 140)
         .slice(0, 12);
+      const headingOffsets = headingEls
+        .map((el) => Math.round(el.getBoundingClientRect().top + window.scrollY))
+        .filter((y) => y >= 0);
       const bodyText = (document.body?.innerText || "")
         .replace(/\s+/g, " ")
         .trim()
@@ -400,7 +418,7 @@ export async function captureMultiSectionWebBroll(params: {
         document.body?.scrollHeight || 960,
         document.documentElement?.scrollHeight || 960,
       );
-      return { headings, bodyText, scrollHeight };
+      return { headings, headingOffsets, bodyText, scrollHeight };
     });
 
     const want = Math.min(3, Math.max(1, params.maxSections ?? 3));
@@ -415,7 +433,16 @@ export async function captureMultiSectionWebBroll(params: {
     const labels = ["hero-top", "mid-details", "lower-proof"];
     const sections: MultiSectionWebCapture["sections"] = [];
     for (let i = 0; i < ratios.length; i++) {
-      const y = Math.round(maxScroll * ratios[i]);
+      let y = Math.round(maxScroll * ratios[i]);
+      // Snap mid/lower captures to the nearest section heading top so frames never start mid-paragraph
+      if (i > 0 && extracted.headingOffsets.length > 0) {
+        const nearest = extracted.headingOffsets.reduce((best, cur) =>
+          Math.abs(cur - y) < Math.abs(best - y) ? cur : best,
+        );
+        if (Math.abs(nearest - y) < 420) {
+          y = Math.min(maxScroll, Math.max(0, nearest - 28));
+        }
+      }
       await page.evaluate((topY) => window.scrollTo(0, topY), y);
       await page.waitForTimeout(350);
       const filename = `broll-${String(i + 1).padStart(2, "0")}-${labels[i] || "view"}.png`;

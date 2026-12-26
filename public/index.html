@@ -35,7 +35,7 @@
   .avatar-sm { width: 32px; height: 32px; border-radius: 999px; object-fit: cover; border: 2px solid var(--accent); flex-shrink: 0; }
   .brand h1 { font-size: 14px; font-weight: 800; letter-spacing: -0.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .brand .sub { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  @media (max-width: 640px) { .brand .sub, #connPill, #isoPill { display: none !important; } }
+  @media (max-width: 640px) { .brand .sub, #connPill, #isoPill, #brandPill { display: none !important; } }
 
   .row { display: flex; gap: 7px; align-items: center; flex-wrap: wrap; }
   .pill {
@@ -881,7 +881,7 @@ function renderCardHtml(card) {
         </div>
       ` : isFailed ? `
         <div class="err-msg">${esc(liveJob?.error || 'Render failed')}</div>
-        ${liveDel && liveDel.status === 'brief_locked' ? `<button class="btn sm primary" onclick="triggerProduce('${esc(liveDel.id)}')">Retry Render</button>` : ''}
+        ${liveDel && (liveDel.status === 'brief_locked' || liveDel.status === 'revision_requested') ? `<button class="btn sm primary" onclick="triggerProduce('${esc(liveDel.id)}')">Retry Render</button>` : ''}
       ` : `<div style="font-family:var(--mono); font-size:11px; color:var(--muted); white-space:pre-wrap;">${esc((liveJob?.logs || ['Capturing live web evidence, synthesizing editorial cut, running Vision QA…']).slice(-4).join('\n'))}</div>`}
     </div>`;
   }
@@ -1005,11 +1005,12 @@ function renderInspector() {
         <div style="font-family:var(--mono); font-size:10.5px; color:var(--muted);">${esc(d.episodeSlug)} · ${esc(d.minDurationSec)}–${esc(d.maxDurationSec)}s</div>
         ${d.lufs ? `<div class="row"><span class="pill ok">${d.durationSec}s</span><span class="pill ok">${d.lufs} LUFS</span><span class="pill ok">${d.truePeak} dBTP</span></div>` : ''}
         ${d.qaVerdict ? `<div style="font-size:11px; color:var(--ok);">${esc(d.qaVerdict)}</div>` : ''}
+        ${d.lastError ? `<div class="err-msg">${esc(d.lastError)}</div>` : ''}
         ${d.revisionNotes ? `<div style="font-size:11px; color:var(--accent);">Notes: ${esc(d.revisionNotes)}</div>` : ''}
         <div class="row" style="margin-top:4px;">
           ${d.status === 'pitched' ? `<button class="btn sm primary" onclick="setDeliverableStatus('${esc(d.id)}','brief_locked')">Lock Brief</button>` : ''}
           ${d.status === 'brief_locked' ? `<button class="btn sm ok" onclick="triggerProduce('${esc(d.id)}')">Start Production</button>` : ''}
-          ${d.status === 'revision_requested' ? `<button class="btn sm primary" onclick="triggerProduce('${esc(d.id)}')">Render v${(d.version || 1) + 1}</button>` : ''}
+          ${d.status === 'revision_requested' ? `<button class="btn sm primary" onclick="triggerProduce('${esc(d.id)}')">${d.lastError ? `Retry v${d.version || 1}` : `Render v${(d.version || 1) + 1}`}</button>` : ''}
           ${d.status === 'in_review' ? `
             <button class="btn sm ok" onclick="setDeliverableStatus('${esc(d.id)}','approved')">Approve</button>
             <button class="btn sm" onclick="openRevisionPrompt('${esc(d.id)}')">Revision</button>

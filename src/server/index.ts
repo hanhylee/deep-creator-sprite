@@ -624,7 +624,7 @@ export async function handleRequest(req: Request): Promise<Response> {
               content:
                 quote.status === "accepted"
                   ? `Locked in! Quote "${quote.title}" ($${quote.totalUsd} USD, ${quote.usageRightsTerm}) is officially accepted by ${auth.email}. Next step: lock the creative brief card (or ask me to pitch one) and I'll roll production.`
-                  : `Updated quote "${quote.title}" to **${quote.status}**${body.notes ? ` (${body.notes})` : ""}.`,
+                  : `Updated quote "${quote.title}" to ${quote.status}${body.notes ? ` (${body.notes})` : ""}.`,
               cards: [{ type: "quote_card", data: quote as unknown as Record<string, unknown> }],
             });
           }
@@ -646,16 +646,21 @@ export async function handleRequest(req: Request): Promise<Response> {
           status?: DeliverableStatus;
           revisionNotes?: string;
         };
-        const allowed: DeliverableStatus[] = [
-          "pitched",
+        // Only customer-controlled transitions are callable here; `producing` and `in_review`
+        // are strictly controlled by the server render + Vision QA pipeline!
+        const allowedCustomerStatuses: DeliverableStatus[] = [
           "brief_locked",
-          "producing",
-          "in_review",
           "revision_requested",
           "approved",
         ];
-        if (!body.status || !allowed.includes(body.status)) {
-          return json({ error: "Valid deliverable status is required" }, 400);
+        if (!body.status || !allowedCustomerStatuses.includes(body.status)) {
+          return json(
+            {
+              error:
+                "Customer deliverable status must be 'brief_locked', 'revision_requested', or 'approved'.",
+            },
+            400,
+          );
         }
         try {
           const deliverable = store.transitionDeliverableStatus(did, body.status, {

@@ -166,13 +166,17 @@ async function generateGroundedEditorialScript(params: {
   captions: { tiktok: string; instagram: string; youtube: string; x: string };
 }> {
   const brief = params.deliverable.brief;
+  const isRedLine = (p: TalkingPoint) =>
+    p.category === "red_line" ||
+    p.slotKey.startsWith("confidential:") ||
+    p.slotKey.startsWith("policy:");
   const activeFacts = params.talkingPoints
-    .filter((p) => p.category !== "red_line")
+    .filter((p) => !isRedLine(p))
     .slice(0, 10)
     .map((p) => `- [${p.category}] ${p.content}`)
     .join("\n");
   const redLines = params.talkingPoints
-    .filter((p) => p.category === "red_line")
+    .filter(isRedLine)
     .slice(0, 8)
     .map((p) => `- DO NOT INCLUDE: ${p.content}`)
     .join("\n");
@@ -377,44 +381,51 @@ async function runFinalFrameVisionQa(params: {
     const qaUri = `data:${qaMime};base64,${qaBytes.toString("base64")}`;
     const coverUri = `data:image/jpeg;base64,${coverBytes.toString("base64")}`;
 
-    const res = await gatewayFetch("openrouter", "/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "HTTP-Referer": "https://fly.io/hackmas/",
-        "X-Title": "chloe-park-vision-qa",
-      },
-      body: JSON.stringify({
-        model: process.env.CREATOR_LLM_MODEL || "openai/gpt-4.1-mini",
-        temperature: 0.1,
-        max_tokens: 450,
-        response_format: { type: "json_object" },
-        messages: [
-          {
-            role: "system",
-            content:
-              'You are a strict broadcast Video QA Inspector. Image 1 is a 3x2 contact sheet of 6 vertical 9:16 video frames (thin dark borders separate the 6 tiles; a dark kinetic caption pill near the bottom and dark code blocks on light webpages are normal). Image 2 is the 9:16 editorial cover. FAIL immediately if ANY tile is an entire solid-black/empty frame, OR shows internal production storyboard cards, "Wardrobe Lock" labels, "BEAT 1/5" debug pills, clipped captions, or unreadable text. Verify real creator portrait photography AND real webpage proof frames are visible across the 6 tiles. Return JSON: { "pass": true|false, "p0": 0, "p1": 0, "p2": 0, "summary": "concise verdict" }.',
-          },
-          {
-            role: "user",
-            content: [
-              {
-                type: "text",
-                text: `Measured audio: ${params.durationSec}s (window ${params.minDurationSec}-${params.maxDurationSec}s), ${params.lufs} LUFS, ${params.truePeak} dBTP, ${params.silenceCount} silences.\nTranscript: ${params.transcript}`,
-              },
-              { type: "image_url", image_url: { url: qaUri, detail: "high" } },
-              { type: "image_url", image_url: { url: coverUri, detail: "high" } },
-            ],
-          },
-        ],
-      }),
-      signal: AbortSignal.timeout(45_000),
-    });
+    const doVisionReq = () =>
+      gatewayFetch("openrouter", "/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "HTTP-Referer": "https://fly.io/hackmas/",
+          "X-Title": "chloe-park-vision-qa",
+        },
+        body: JSON.stringify({
+          model: process.env.CREATOR_LLM_MODEL || "openai/gpt-4.1-mini",
+          temperature: 0.1,
+          max_tokens: 450,
+          response_format: { type: "json_object" },
+          messages: [
+            {
+              role: "system",
+              content:
+                'You are a strict broadcast Video QA Inspector. Image 1 is a 3x2 contact sheet of 6 vertical 9:16 video frames (thin dark borders separate the 6 tiles; a dark kinetic caption pill near the bottom and dark code blocks on light webpages are normal). Image 2 is the 9:16 editorial cover. FAIL immediately if ANY tile is an entire solid-black/empty frame, OR shows internal production storyboard cards, "Wardrobe Lock" labels, "BEAT 1/5" debug pills, clipped captions, or unreadable text. Verify real creator portrait photography AND real webpage proof frames are visible across the 6 tiles. Return JSON: { "pass": true|false, "p0": 0, "p1": 0, "p2": 0, "summary": "concise verdict" }.',
+            },
+            {
+              role: "user",
+              content: [
+                {
+                  type: "text",
+                  text: `Measured audio: ${params.durationSec}s (window ${params.minDurationSec}-${params.maxDurationSec}s), ${params.lufs} LUFS, ${params.truePeak} dBTP, ${params.silenceCount} silences.\nTranscript: ${params.transcript}`,
+                },
+                { type: "image_url", image_url: { url: qaUri, detail: "high" } },
+                { type: "image_url", image_url: { url: coverUri, detail: "high" } },
+              ],
+            },
+          ],
+        }),
+        signal: AbortSignal.timeout(45_000),
+      });
+
+    let res = await doVisionReq();
+    if (res.status === 429 || res.status >= 500) {
+      await Bun.sleep(1000);
+      res = await doVisionReq();
+    }
     if (!res.ok) {
       return {
-        pass: true,
-        verdict: "PASS (Audio+Duration Gates Passed; Vision QA skipped)",
-        summary: `Audio & duration verified (${params.durationSec}s, ${params.lufs} LUFS, ${params.truePeak} dBTP, 0 silences).`,
+        pass: false,
+        verdict: `FAIL (Vision QA HTTP ${res.status})`,
+        summary: `Vision QA gateway returned HTTP ${res.status} — failing closed so unverified frames cannot be marked in_review.`,
       };
     }
     const json = (await res.json()) as {
@@ -463,7 +474,7 @@ export async function startDeliverableProduction(params: {
   if (!existing) {
     throw new Error(`Deliverable not found: ${params.deliverableId}`);
   }
-  const acceptedQuote = store.getAcceptedQuote();
+  const acceptedQuote = store.getAcceptedQuote(existing.quoteId, existing.threadId);
   if (!acceptedQuote) {
     throw new Error(
       "Cannot start production without an accepted commercial quote. Accept a quote first.",
@@ -481,13 +492,18 @@ export async function startDeliverableProduction(params: {
     await assertSafePublicUrl(brollUrl);
   }
 
+  // Increment version on fresh revision, but do NOT double-increment when retrying a failed attempt of the same version
   const nextVersion =
-    existing.status === "revision_requested" ? existing.version + 1 : existing.version;
+    existing.status === "revision_requested" && !existing.lastError
+      ? existing.version + 1
+      : existing.version;
   const epSlug = versionedSlug(existing.episodeSlug, nextVersion);
   const jobId = `tjob_${Date.now().toString(36)}_${crypto.randomBytes(2).toString("hex")}`;
+  // Always preserve customer's revisionNotes across failure/restart retries!
   const effectiveRevisionNotes =
-    params.revisionNotesOverride ??
-    (existing.status === "revision_requested" ? existing.revisionNotes : "");
+    params.revisionNotesOverride !== undefined
+      ? params.revisionNotesOverride
+      : existing.revisionNotes;
 
   const cast = await loadCastProfile("chloe-park");
   const weather = cast.bible
@@ -515,6 +531,7 @@ export async function startDeliverableProduction(params: {
     outfit,
     jobId,
     revisionNotes: effectiveRevisionNotes,
+    lastError: "",
   });
 
   void (async () => {
@@ -795,6 +812,7 @@ export async function startDeliverableProduction(params: {
         silenceCount: finalAssemble.audioCheck.silence_windows.length,
         qaVerdict: qa.verdict,
         qaSummary: qa.summary,
+        lastError: "",
         evidence: evidence
           ? {
               url: evidence.url,
@@ -825,16 +843,20 @@ export async function startDeliverableProduction(params: {
         error: msg,
         appendLog: `FAILED: ${msg}`,
       });
-      // Deterministic failure recovery: never leave deliverable stuck in `producing`!
+      // Deterministic failure recovery: preserve customer's revisionNotes untouched, record failure in lastError
+      const rollbackStatus = effectiveRevisionNotes.trim().length > 0
+        ? "revision_requested"
+        : "brief_locked";
       try {
-        store.transitionDeliverableStatus(existing.id, "brief_locked", {
-          revisionNotes: `Render v${nextVersion} failed (${msg}) — safe to retry.`,
+        store.transitionDeliverableStatus(existing.id, rollbackStatus, {
+          revisionNotes: effectiveRevisionNotes,
+          lastError: `Render v${nextVersion} failed: ${msg}`,
         });
       } catch {}
       store.logInteraction(
         existing.threadId,
         "deliverable_failed",
-        `Render ${jobId} (v${nextVersion}) failed and recovered to brief_locked: ${msg.slice(0, 160)}`,
+        `Render ${jobId} (v${nextVersion}) failed and recovered to ${rollbackStatus}: ${msg.slice(0, 160)}`,
       );
     }
   })();
@@ -943,11 +965,14 @@ const CONTRACTOR_TOOLS = [
             type: "string",
             description: "Verified public HTTPS URL to capture live mobile proof from.",
           },
-          hookAngle: { type: "string" },
+          hookAngle: {
+            type: "string",
+            description: "Grounded, specific opening angle with zero promo buzzwords (no 'effortlessly', 'seamless', 'game-changer').",
+          },
           keyProofPoints: { type: "array", items: { type: "string" } },
           tradeoffOrCaveat: {
             type: "string",
-            description: "One genuine scope limit or caveat so the video feels credible, not shilly.",
+            description: "One genuine PRODUCT/TECHNICAL limitation or setup prerequisite (e.g. requires dashboard connector setup) — NEVER put confidential NDA topics here.",
           },
           targetDurationSec: { type: "number" },
           minDurationSec: { type: "number" },

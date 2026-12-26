@@ -53,7 +53,7 @@ export const QUOTE_TRANSITIONS: Record<QuoteStatus, QuoteStatus[]> = {
 export const DELIVERABLE_TRANSITIONS: Record<DeliverableStatus, DeliverableStatus[]> = {
   pitched: ["brief_locked"],
   brief_locked: ["producing"],
-  producing: ["in_review", "brief_locked"],
+  producing: ["in_review", "brief_locked", "revision_requested"],
   in_review: ["revision_requested", "approved"],
   revision_requested: ["producing", "brief_locked"],
   approved: [],
@@ -166,6 +166,7 @@ export interface TenantDeliverable {
   qaVerdict?: string;
   qaSummary?: string;
   revisionNotes: string;
+  lastError: string;
   updatedAt: string;
 }
 
@@ -261,10 +262,51 @@ function jaccardSimilarity(a: string, b: string): number {
   return union === 0 ? 0 : inter / union;
 }
 
-function inferSlotKey(category: TalkingPoint["category"], content: string): string {
+const VALID_TALKING_POINT_CATEGORIES = new Set<TalkingPoint["category"]>([
+  "verified_fact",
+  "hook_angle",
+  "red_line",
+  "commitment",
+  "open_question",
+  "visual_receipt",
+]);
+
+export function normalizeTalkingPointCategory(
+  rawCategory: string | undefined,
+  content: string,
+  slotKey: string,
+): TalkingPoint["category"] {
+  const raw = String(rawCategory || "").trim().toLowerCase();
+  const low = content.toLowerCase();
+  if (
+    slotKey.startsWith("confidential:") ||
+    slotKey.startsWith("policy:") ||
+    raw.startsWith("confidential") ||
+    /\b(confidential|nda|under wraps|strictly between|do not reveal|never reveal|excluded from|keep.*private)\b/.test(low)
+  ) {
+    return "red_line";
+  }
+  if (
+    slotKey.startsWith("commercial:") ||
+    raw.startsWith("commercial")
+  ) {
+    return "commitment";
+  }
+  if (VALID_TALKING_POINT_CATEGORIES.has(raw as TalkingPoint["category"])) {
+    return raw as TalkingPoint["category"];
+  }
+  if (raw.includes("red") || raw.includes("avoid") || raw.includes("policy")) return "red_line";
+  if (raw.includes("hook") || raw.includes("angle")) return "hook_angle";
+  if (raw.includes("commit") || raw.includes("rate") || raw.includes("agree")) return "commitment";
+  if (raw.includes("question")) return "open_question";
+  if (raw.includes("receipt") || raw.includes("visual")) return "visual_receipt";
+  return "verified_fact";
+}
+
+function inferSlotKey(category: string, content: string): string {
   const low = content.toLowerCase();
   // Canonicalize confidential codenames regardless of LLM-picked category/slotKey
-  if (/\b(confidential|nda|secret|under wraps|strictly between|do not reveal|never reveal|excluded from)\b/.test(low)) {
+  if (/\b(confidential|nda|secret|under wraps|strictly between|do not reveal|never reveal|excluded from|keep.*private)\b/.test(low)) {
     const codeMatch = content.match(/\b[A-Z][A-Z0-9_]{4,}\b/);
     return codeMatch ? `confidential:${codeMatch[0].toLowerCase()}` : "confidential:general";
   }
@@ -275,7 +317,7 @@ function inferSlotKey(category: TalkingPoint["category"], content: string): stri
     return "commercial:primary_terms";
   }
   if (
-    category === "red_line" &&
+    (category === "red_line" || /\b(refuses|don't open|never open|anti-slop)\b/.test(low)) &&
     /\b(scripted hype|game-changer|hey guys|ad copy|retention)\b/.test(low)
   ) {
     return "creative:anti_slop_redline";
@@ -400,6 +442,7 @@ export class CustomerStore {
           qa_verdict TEXT,
           qa_summary TEXT,
           revision_notes TEXT NOT NULL DEFAULT '',
+          last_error TEXT NOT NULL DEFAULT '',
           updated_at TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS render_jobs (
@@ -447,6 +490,7 @@ export class CustomerStore {
       ensureColumn(db, "deliverables", "silence_count", "INTEGER");
       ensureColumn(db, "deliverables", "qa_verdict", "TEXT");
       ensureColumn(db, "deliverables", "qa_summary", "TEXT");
+      ensureColumn(db, "deliverables", "last_error", "TEXT NOT NULL DEFAULT ''");
 
       openDbs.set(this.dbPath, db);
       // Crash-recovery on first open in this process: mark any orphaned in-flight jobs failed & unlock deliverable
@@ -482,15 +526,30 @@ export class CustomerStore {
           "UPDATE render_jobs SET state = 'failed', error = ?, logs_json = ?, updated_at = ? WHERE id = ?",
         )
         .run("Interrupted by process restart — retry production", JSON.stringify(logs), now, row.id);
-      this.db
-        .query(
-          "UPDATE deliverables SET status = 'brief_locked', revision_notes = ?, updated_at = ? WHERE id = ? AND status = 'producing'",
-        )
-        .run("Previous render interrupted by restart; ready to retry.", now, row.deliverable_id);
+      // Preserve customer revision_notes untouched; record failure in last_error and roll back to revision_requested if revision notes exist
+      const delRow = this.db
+        .query("SELECT revision_notes FROM deliverables WHERE id = ? AND status = 'producing'")
+        .get(row.deliverable_id) as { revision_notes?: string } | null;
+      if (delRow) {
+        const rollbackStatus =
+          (delRow.revision_notes || "").trim().length > 0
+            ? "revision_requested"
+            : "brief_locked";
+        this.db
+          .query(
+            "UPDATE deliverables SET status = ?, last_error = ?, updated_at = ? WHERE id = ? AND status = 'producing'",
+          )
+          .run(
+            rollbackStatus,
+            "Previous render interrupted by process restart — safe to retry.",
+            now,
+            row.deliverable_id,
+          );
+      }
       this.logInteraction(
         row.thread_id,
         "deliverable_failed",
-        `Recovered interrupted job ${row.id} (${row.episode_slug}) -> brief_locked`,
+        `Recovered interrupted job ${row.id} (${row.episode_slug})`,
       );
     }
   }
@@ -712,6 +771,7 @@ export class CustomerStore {
       if (!clean) continue;
       const inferred = inferSlotKey(pt.category, clean);
       const slotKey = (inferred || pt.slotKey || "").trim().toLowerCase();
+      const canonicalCategory = normalizeTalkingPointCategory(pt.category, clean, slotKey);
 
       // Skip exact or high-overlap paraphrases already active (including cross-category paraphrases)
       const duplicate = active.find(
@@ -742,7 +802,7 @@ export class CustomerStore {
         )
         .run(
           id,
-          pt.category,
+          canonicalCategory,
           slotKey,
           clean,
           pt.sourceThreadId,
@@ -752,7 +812,7 @@ export class CustomerStore {
         );
       const created: TalkingPoint = {
         id,
-        category: pt.category,
+        category: canonicalCategory,
         slotKey,
         content: clean,
         sourceThreadId: pt.sourceThreadId,
@@ -796,8 +856,17 @@ export class CustomerStore {
     }));
   }
 
-  getAcceptedQuote(): ContractorQuote | null {
-    return this.listQuotes().find((q) => q.status === "accepted") ?? null;
+  getAcceptedQuote(preferredQuoteId?: string, threadId?: string): ContractorQuote | null {
+    const accepted = this.listQuotes().filter((q) => q.status === "accepted");
+    if (preferredQuoteId) {
+      const exact = accepted.find((q) => q.id === preferredQuoteId);
+      if (exact) return exact;
+    }
+    if (threadId) {
+      const inThread = accepted.find((q) => q.threadId === threadId);
+      if (inThread) return inThread;
+    }
+    return accepted[0] ?? null;
   }
 
   /**
@@ -950,6 +1019,7 @@ export class CustomerStore {
       qaVerdict: r.qa_verdict ? String(r.qa_verdict) : undefined,
       qaSummary: r.qa_summary ? String(r.qa_summary) : undefined,
       revisionNotes: String(r.revision_notes || ""),
+      lastError: String(r.last_error || ""),
       updatedAt: String(r.updated_at),
     }));
   }
@@ -1007,6 +1077,7 @@ export class CustomerStore {
     nextStatus: DeliverableStatus,
     opts?: {
       revisionNotes?: string;
+      lastError?: string;
       quoteId?: string;
       version?: number;
       episodeSlug?: string;
@@ -1031,24 +1102,38 @@ export class CustomerStore {
 
     let linkedQuoteId = opts?.quoteId ?? existing.quoteId;
     if (nextStatus === "brief_locked" || nextStatus === "producing") {
-      const accepted = this.getAcceptedQuote();
+      const accepted = this.getAcceptedQuote(linkedQuoteId, existing.threadId);
       if (!accepted) {
         throw new Error(
           `Cannot move deliverable to '${nextStatus}' before an accepted commercial quote exists.`,
         );
       }
-      linkedQuoteId = linkedQuoteId || accepted.id;
+      linkedQuoteId = accepted.id;
     }
 
-    if (nextStatus === "revision_requested" && !(opts?.revisionNotes || "").trim()) {
+    // Require non-empty revisionNotes for customer revision_requested (not failure rollback which already has notes)
+    const effectiveRevisionNotes = opts?.revisionNotes ?? existing.revisionNotes;
+    if (
+      nextStatus === "revision_requested" &&
+      existing.status !== "producing" &&
+      !effectiveRevisionNotes.trim()
+    ) {
       throw new Error("Revision notes are required when requesting a revision.");
     }
 
+    const nextLastError =
+      opts?.lastError !== undefined
+        ? opts.lastError
+        : nextStatus === "in_review" ||
+            nextStatus === "approved" ||
+            (existing.status === "in_review" && nextStatus === "revision_requested")
+          ? ""
+          : existing.lastError;
     const now = new Date().toISOString();
     this.db
       .query(
         `UPDATE deliverables
-         SET status=?, quote_id=?, version=?, episode_slug=?, outfit=?, job_id=?, duration_sec=?, lufs=?, true_peak=?, silence_count=?, qa_verdict=?, qa_summary=?, evidence_json=?, revision_notes=?, updated_at=?
+         SET status=?, quote_id=?, version=?, episode_slug=?, outfit=?, job_id=?, duration_sec=?, lufs=?, true_peak=?, silence_count=?, qa_verdict=?, qa_summary=?, evidence_json=?, revision_notes=?, last_error=?, updated_at=?
          WHERE id=?`,
       )
       .run(
@@ -1065,14 +1150,15 @@ export class CustomerStore {
         opts?.qaVerdict ?? existing.qaVerdict ?? null,
         opts?.qaSummary ?? existing.qaSummary ?? null,
         opts?.evidence ? JSON.stringify(opts.evidence) : existing.evidence ? JSON.stringify(existing.evidence) : null,
-        opts?.revisionNotes ?? existing.revisionNotes,
+        effectiveRevisionNotes,
+        nextLastError,
         now,
         id,
       );
     this.logInteraction(
       existing.threadId,
       "deliverable_updated",
-      `Deliverable ${existing.id} (v${opts?.version ?? existing.version}) -> ${nextStatus}${opts?.revisionNotes ? `: ${opts.revisionNotes.slice(0, 120)}` : ""}`,
+      `Deliverable ${existing.id} (v${opts?.version ?? existing.version}) -> ${nextStatus}${opts?.lastError ? ` (error: ${opts.lastError.slice(0, 100)})` : opts?.revisionNotes ? `: ${opts.revisionNotes.slice(0, 120)}` : ""}`,
     );
     return this.getDeliverable(id)!;
   }

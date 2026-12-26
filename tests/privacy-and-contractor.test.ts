@@ -206,10 +206,23 @@ describe("Deterministic Multi-Tenant Privacy, Contractor Lifecycle & Recovery", 
         sourceThreadId: threadIdA,
       },
     ]);
+    // Non-enum LLM category like "confidential:client_info" MUST canonicalize to "red_line" (never activeFacts!)
+    storeA.addTalkingPoints([
+      {
+        category: "confidential:client_info" as unknown as "red_line",
+        slotKey: "confidential:client_info",
+        content: "Keep SECRET_ALPHA_777 strictly confidential and excluded from video.",
+        sourceThreadId: threadIdA,
+      },
+    ]);
     const activePts = storeA.listTalkingPoints(20, false);
     const commercialActive = activePts.filter((p) => p.slotKey === "commercial:primary_terms");
     expect(commercialActive.length).toBe(1);
+    expect(commercialActive[0].category).toBe("commitment");
     expect(commercialActive[0].content).toContain("$500");
+    const confidentialActive = activePts.filter((p) => p.content.includes("SECRET_ALPHA_777"));
+    expect(confidentialActive.length).toBe(1);
+    expect(confidentialActive[0].category).toBe("red_line");
     // Provenance retained in superseded history
     const allPts = storeA.listTalkingPoints(20, true);
     expect(allPts.some((p) => p.status === "superseded")).toBe(true);
@@ -309,6 +322,20 @@ describe("Deterministic Multi-Tenant Privacy, Contractor Lifecycle & Recovery", 
     });
     expect(locked.status).toBe(200);
 
+    // Customer HTTP status route CANNOT bypass render/Vision QA via direct `producing` or `in_review`!
+    const bypassProd = await reqJson(`/api/tenant/deliverables/${deliverableIdA}/status`, {
+      method: "POST",
+      token: tokenA,
+      body: { status: "producing" },
+    });
+    expect(bypassProd.status).toBe(400);
+    const bypassReview = await reqJson(`/api/tenant/deliverables/${deliverableIdA}/status`, {
+      method: "POST",
+      token: tokenA,
+      body: { status: "in_review" },
+    });
+    expect(bypassReview.status).toBe(400);
+
     // 7. Simulated failed render rolls deliverable cleanly back to brief_locked & persists failed job in SQLite!
     const failedRun = await startDeliverableProduction({
       auth: authA,
@@ -319,6 +346,7 @@ describe("Deterministic Multi-Tenant Privacy, Contractor Lifecycle & Recovery", 
     const failedJob = storeA.getRenderJob(failedRun.job.id);
     expect(failedJob?.state).toBe("failed");
     expect(storeA.getDeliverable(deliverableIdA)?.status).toBe("brief_locked");
+    expect(storeA.getDeliverable(deliverableIdA)?.lastError).toContain("Simulated render failure");
 
     // 8. Process-restart crash recovery: orphaned in-flight SQLite job recovers to failed + brief_locked
     storeA.transitionDeliverableStatus(deliverableIdA, "producing", { jobId: "tjob_orphan" });
@@ -335,7 +363,7 @@ describe("Deterministic Multi-Tenant Privacy, Contractor Lifecycle & Recovery", 
     expect(reopenedA.getRenderJob("tjob_orphan")?.state).toBe("failed");
     expect(reopenedA.getDeliverable(deliverableIdA)?.status).toBe("brief_locked");
 
-    // 9. Revision notes mandatory on revision_requested
+    // 9. Revision notes mandatory on revision_requested AND preserved untouched if v2 render fails!
     reopenedA.transitionDeliverableStatus(deliverableIdA, "producing");
     reopenedA.transitionDeliverableStatus(deliverableIdA, "in_review");
     const emptyRev = await reqJson(`/api/tenant/deliverables/${deliverableIdA}/status`, {
@@ -352,6 +380,29 @@ describe("Deterministic Multi-Tenant Privacy, Contractor Lifecycle & Recovery", 
     });
     expect(validRev.status).toBe(200);
     expect((validRev.json.deliverable as Record<string, string>).revisionNotes).toContain("Tighten Beat 1");
+
+    // Failing v2 render MUST preserve revisionNotes AND roll back to revision_requested without double-incrementing version on retry!
+    const failedV2 = await startDeliverableProduction({
+      auth: authA,
+      deliverableId: deliverableIdA,
+      simulateFailure: true,
+    });
+    await Bun.sleep(60);
+    const afterFailedV2 = reopenedA.getDeliverable(deliverableIdA)!;
+    expect(failedV2.deliverable.version).toBe(2);
+    expect(afterFailedV2.status).toBe("revision_requested");
+    expect(afterFailedV2.revisionNotes).toBe("Tighten Beat 1 and mention zero secrets.");
+    expect(afterFailedV2.lastError).toContain("Render v2 failed");
+    const retryV2 = await startDeliverableProduction({
+      auth: authA,
+      deliverableId: deliverableIdA,
+      simulateFailure: true,
+    });
+    await Bun.sleep(60);
+    expect(retryV2.deliverable.version).toBe(2); // Did NOT double-increment to v3!
+    expect(reopenedA.getDeliverable(deliverableIdA)?.revisionNotes).toBe(
+      "Tighten Beat 1 and mention zero secrets.",
+    );
 
     // Write private media artifact strictly inside Customer A's isolated folder
     const mediaDirA = path.join(getTenantMediaDir(customerIdA), "2026-12-26-alpha-secret-cut-v1");
