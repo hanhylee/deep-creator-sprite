@@ -1,22 +1,24 @@
-<h1 align="center">Deep Creator Sprite</h1>
+<h1 align="center">Deep Creator Sprite — Chloe Park</h1>
 
-<h3 align="center">Zero-secret, $0-LLM-API-cost AI Creator Studio running on a Fly.io Sprite — driven over MCP from Claude Code, Codex, Gemini CLI, Antigravity, Cursor, or T3 Code</h3>
+<h3 align="center">A persistent, zero-secret AI UGC Creator Endpoint living on a Fly.io Sprite — talk to her, negotiate creative direction, pitch any brand, and produce mastered 9:16 videos</h3>
 
 <p align="center">
-  <b>MCP Server (`/mcp`)</b> · <b>$0 Extra LLM Spend</b> · <b>Deepgram</b> · <b>Pinecone</b> · <b>Exa</b> · <b>GitHub</b> · <b>Box</b> · <b>Playwright</b> · <b>FFmpeg</b>
+  <b>Live UGC Brand Sessions</b> · <b>Autonomous Heartbeat</b> · <b>Zero-Secret Sprites Connectors</b> · <b>MCP (`/mcp`)</b> · <b>Deepgram</b> · <b>Pinecone</b> · <b>Exa</b> · <b>GitHub</b> · <b>Box</b>
 </p>
 
 ---
 
-## Why MCP-First (No Redundant Web Chat, No Extra LLM Keys)
+## What It Is
 
-Your existing coding agent (**Claude Code, Codex, Gemini CLI, Antigravity, Cursor, or T3 Code**) already has your frontier model subscription and multimodal vision. `deep-creator-sprite` doesn't wrap another chat box or charge you OpenRouter tokens:
+Instead of a one-off prompt wrapper, **Chloe Park** lives persistently on a **Fly.io Sprite** as a real, opinionated, multi-brand UGC creator endpoint:
 
-- **Your coding agent** loads [`skills/deep-creator-sprite/SKILL.md`](skills/deep-creator-sprite/SKILL.md) and does **100% of the thinking** — authoring structured Cast Profiles, pitching 5-beat stories, writing Google Flow prompts, visually inspecting `qa-beats.png`, and drafting in-character social replies using your existing subscription.
-- **Your Fly.io Sprite** runs **100% of the heavy Linux studio compute & zero-secret APIs** over Streamable HTTP MCP (`/mcp`): persistent Cast Bible storage, headless Playwright + Chromium (`profile-card.png`, chrome-free mobile B-roll, safe-zone kinetic captions, `1080×1920` covers), FFmpeg 8 (`-14.5 LUFS` mastering & QA contact sheets), 1-second Sprite Checkpoints, and **Sprites Connectors** (`Deepgram`, `Pinecone`, `Exa`, `GitHub`, `Box`, `Buffer`) with **zero keys on disk**.
-- **Companion Media Viewer (`/`)** gives you a clean 9:16 theater to watch `final.mp4`, inspect `profile-card.png` & `qa-beats.png`, and upload Google Flow clips.
+- **Talk, Discuss, & Negotiate with Her:** Any founder or brand can open a persistent session with Chloe, drop their product URL (BCPropertyCheck, Fly.io, Deepgram, Pinecone, or their own startup), negotiate hooks and deliverables, and watch her push back in-character on cringey ad reads in favor of **receipts-not-shill** documentary angles.
+- **Locked Identity & Live Weather Continuity:** Chloe keeps her verbatim Character Passport, 10 real weather-matched Vancouver outfits (auto-picked daily from live Open-Meteo weather), Personal Belongings Inventory, Voice Lock, and Banned AI-Slop guardrails on the Sprite's persistent disk — plus semantic continuity memory in **Pinecone**.
+- **Real 9:16 Production Inside the Sprite:** When you agree on an angle, the Sprite captures chrome-free live mobile **Playwright** B-roll of your brand's website, aligns word-level timestamps via **Deepgram Nova-3**, renders safe-zone kinetic captions + a `1080×1920` editorial cover with Chloe's weather-matched frame, masters `final.mp4` to **`-14.5 LUFS` / `<= -1.0 dBTP`** via **FFmpeg 8**, renders `qa-beats.png`, and snapshots a 1-second **Sprite Checkpoint**.
+- **Doing Her Own Thing Between Collabs:** Scheduled via Fly Sprite Automations, Chloe wakes on her own to check Vancouver weather, research local & tech news via **Exa**, and queue organic X dispatches & episode angles in her **Approval Feed** (never publishing without human approval).
+- **Zero-Secret Connectors + Subscription CLI Support:** Every external API (`Exa`, `Deepgram`, `Pinecone`, `GitHub`, `Box`, `Buffer`, optional `OpenRouter`) runs through Fly.io's Sprites Gateway (`http://sprite.internal/v1/gateway/...`) with zero API keys on the Sprite — and the Sprite brain runs on your signed-in `claude` / `codex` / `gemini` CLI (`SPRITE_BRAIN_CLI`) or MCP (`/mcp`) from your coding agent.
 
-## Install with your agent
+## Install With Your Agent
 
 Paste this prompt into **Claude Code**, **Codex**, **Gemini CLI**, or **Antigravity** (follows [`AGENTS.md`](AGENTS.md)):
 
@@ -24,31 +26,20 @@ Paste this prompt into **Claude Code**, **Codex**, **Gemini CLI**, or **Antigrav
 Install and set up Deep Creator Sprite (https://github.com/hanhylee/deep-creator-sprite) on a Fly.io Sprite.
 Follow its AGENTS.md:
 1. Check `fly auth whoami` (ask me to run `fly auth login` if needed).
-2. Create and label the Sprite (`creator-agent`), install ffmpeg + Playwright Chromium + the app, and start the `studio` MCP & viewer service on port 8080.
-3. Give me the Fly.io Dashboard Connector links for Deepgram, Pinecone, Exa, and GitHub (plus optional Box/Buffer). Never put any key in chat, shell history, or files on the Sprite.
-4. Connect `http://127.0.0.1:8080/mcp` (via `fly sprites proxy 8080`), load `skills/deep-creator-sprite/SKILL.md`, and help me create my first Cast Profile.
+2. Create and label the Sprite (`creator-agent`), install ffmpeg + Playwright Chromium + the app, and start the `studio` service on port 8080.
+3. Give me the Fly.io Dashboard Connector links for Deepgram, Pinecone, Exa, and GitHub (plus optional Box/Buffer/OpenRouter). Never put any key in chat, shell history, or files on the Sprite.
+4. Forward port 8080 (`fly sprites proxy 8080`) and give me the live URL to start a Brand Session with Chloe Park (or connect `/mcp`).
 ```
 
-## 11 Zero-LLM MCP Tools on `/mcp`
+## Zero-Secret Fly.io Sprites Connectors
 
-| Tool | Runs on Sprite |
+| Connector | Role |
 | :--- | :--- |
-| `get_studio_status` | Live zero-secret Sprites Connectors, personas, and routines |
-| `research_topic` | Live **Exa** web/local search + **Pinecone** continuity check |
-| `save_cast_profile` | Saves structured Cast Bible (`profile.json`, `passport.md`, `personality.md`, `voice-profile.json`), renders Chromium `profile-card.png`, indexes in **Pinecone**, takes 1s **Sprite Checkpoint** |
-| `get_cast_profile` | Loads full Cast Bible + live **Open-Meteo** weather + today's non-repeating outfit + **Pinecone** memory (used for both scripting & in-character comment replies) |
-| `save_episode_script` | Persists 5-beat script, Google Flow prompts, and hook-only social captions |
-| `capture_web_broll` | Headless **Playwright** chrome-free 9:16 mobile documentary screenshot |
-| `render_episode` | **Sprite Checkpoint** + optional **Deepgram Aura-2** scratch clips + **Deepgram Nova-3** word-level ASR + Chromium safe-zone kinetic captions + `1080×1920` cover + **FFmpeg** 2-pass `-14.5 LUFS` master + `qa-beats.png` |
-| `get_job_status` | Live progress, measured `audio-check` (LUFS, true peak dBTP, silences), & media URLs |
-| `sync_episode` | Writes `REVIEW.md`, updates `LOG.md`, upserts **Pinecone** memory, commits via **GitHub**, uploads bundle to **Box** |
-| `schedule_routine` | Registers recurring Fly Sprite routines (never auto-publishes) |
-| `create_checkpoint` | 1-second Fly Sprite filesystem rollback snapshot |
-
-## One-Command Sprite Setup
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/hanhylee/deep-creator-sprite/main/install.sh | sh
-```
+| **Deepgram** | Linux-native `nova-3` word-level ASR timestamps + `aura-2` TTS scratch tracks |
+| **Pinecone** | Semantic Cast Bible & episode continuity memory (`llama-text-embed-v2`) |
+| **Exa** | Live brand/product research & verified documentary source URLs |
+| **GitHub** | Authenticated Cast Bible & `LOG.md` sync |
+| **Box** *(optional)* | Auto-uploads finished `final.mp4`, `cover-9x16.jpg`, `qa-beats.png`, `REVIEW.md` |
+| **Buffer** *(`custom_api`, optional)* | Multi-platform draft staging |
 
 Built for **Fly.io Hack-mas 2026**. MIT License.

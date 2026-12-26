@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Deep Creator Sprite — Companion Studio</title>
+<title>Chloe Park — Autonomous UGC Creator Endpoint on Fly.io Sprites</title>
 <style>
   :root {
     --bg: #0b0e14;
@@ -15,303 +15,590 @@
     --accent: #ffe14d;
     --ok: #34d399;
     --blue: #38bdf8;
+    --err: #fb7185;
     --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  body { background: var(--bg); color: var(--text); font-family: var(--sans); min-height: 100vh; }
+  body { background: var(--bg); color: var(--text); font-family: var(--sans); height: 100vh; overflow: hidden; display: flex; flex-direction: column; }
+
   header {
-    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-    gap: 12px; padding: 12px 22px; border-bottom: 1px solid var(--border); background: var(--panel);
-    position: sticky; top: 0; z-index: 10;
+    height: 58px; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between;
+    gap: 12px; padding: 0 20px; border-bottom: 1px solid var(--border); background: var(--panel);
   }
-  .brand { display: flex; align-items: center; gap: 10px; }
-  .dot { width: 9px; height: 9px; border-radius: 999px; background: var(--ok); box-shadow: 0 0 10px var(--ok); }
-  .brand h1 { font-size: 15px; font-weight: 700; letter-spacing: -0.02em; }
+  .brand { display: flex; align-items: center; gap: 11px; }
+  .avatar-sm { width: 34px; height: 34px; border-radius: 999px; object-fit: cover; border: 2px solid var(--accent); }
+  .brand h1 { font-size: 15px; font-weight: 800; letter-spacing: -0.02em; }
+  .brand .sub { font-size: 11.5px; color: var(--muted); }
   .pill {
-    font-size: 11px; font-family: var(--mono); padding: 4px 9px; border-radius: 999px;
+    font-size: 11px; font-family: var(--mono); padding: 3px 9px; border-radius: 999px;
     border: 1px solid var(--border); background: var(--panel-2); color: var(--muted);
-    display: inline-flex; align-items: center; gap: 6px;
+    display: inline-flex; align-items: center; gap: 5px;
   }
   .pill.on { color: var(--ok); border-color: rgba(52, 211, 153, 0.35); background: rgba(52, 211, 153, 0.08); }
   .pill.gold { color: var(--accent); border-color: rgba(255, 225, 77, 0.35); background: rgba(255, 225, 77, 0.09); }
   .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-  select {
-    background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
-    border-radius: 9px; padding: 7px 11px; font-size: 13px;
-  }
   .btn {
     border: 1px solid var(--border); background: var(--panel-2); color: var(--text);
-    padding: 7px 12px; border-radius: 9px; font-size: 12.5px; font-weight: 600; cursor: pointer;
+    padding: 7px 12px; border-radius: 9px; font-size: 12.5px; font-weight: 600; cursor: pointer; white-space: nowrap;
   }
   .btn:hover { border-color: var(--blue); }
   .btn.primary { background: var(--accent); color: #0b0e14; border-color: var(--accent); font-weight: 700; }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  input[type="text"], select {
+    background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
+    border-radius: 9px; padding: 8px 11px; font-size: 13px; font-family: inherit; outline: none;
+  }
+  input[type="text"]:focus, select:focus { border-color: var(--blue); }
 
-  main { max-width: 1220px; margin: 0 auto; padding: 20px 24px; display: flex; flex-direction: column; gap: 18px; }
+  .shell { flex: 1; min-height: 0; display: grid; grid-template-columns: 276px 1fr; }
+  @media (max-width: 860px) { .shell { grid-template-columns: 1fr; } aside { display: none; } }
+
+  aside {
+    border-right: 1px solid var(--border); background: var(--panel); padding: 14px;
+    display: flex; flex-direction: column; gap: 14px; overflow: auto;
+  }
+  .today-card {
+    background: var(--bg); border: 1px solid var(--border); border-radius: 12px; overflow: hidden;
+  }
+  .today-card img { width: 100%; height: 156px; object-fit: cover; object-position: center 18%; display: block; }
+  .today-meta { padding: 9px 11px; font-size: 11.5px; }
+  .today-meta strong { display: block; color: var(--text); font-size: 12.5px; margin-bottom: 2px; }
+  .today-meta span { color: var(--ok); font-family: var(--mono); font-size: 11px; }
+
+  .nav { display: flex; flex-direction: column; gap: 4px; }
+  .nav-btn {
+    width: 100%; text-align: left; padding: 8px 11px; border-radius: 9px;
+    background: transparent; border: 1px solid transparent; color: var(--muted);
+    font-size: 13px; font-weight: 600; cursor: pointer;
+  }
+  .nav-btn:hover { background: var(--panel-2); color: var(--text); }
+  .nav-btn.active { background: rgba(255, 225, 77, 0.1); border-color: rgba(255, 225, 77, 0.3); color: var(--accent); }
+  .sec-lbl { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); margin-bottom: 5px; }
+  .ses-list { display: flex; flex-direction: column; gap: 4px; flex: 1; overflow: auto; }
+  .ses-btn {
+    text-align: left; width: 100%; padding: 8px 10px; border-radius: 9px;
+    background: transparent; border: 1px solid transparent; color: var(--muted);
+    font-size: 12px; cursor: pointer;
+  }
+  .ses-btn strong { display: block; color: var(--text); font-size: 12.5px; }
+  .ses-btn:hover, .ses-btn.active { background: var(--panel-2); border-color: var(--border); }
+
+  .workspace { min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+  .view { display: none; flex: 1; min-height: 0; overflow: auto; }
+  .view.active { display: flex; flex-direction: column; }
+
+  /* BRAND SESSION CHAT */
+  .brand-banner {
+    flex-shrink: 0; padding: 10px 20px; border-bottom: 1px solid var(--border);
+    background: rgba(17, 22, 34, 0.9); display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  }
+  .chat-scroll {
+    flex: 1; overflow: auto; padding: 20px 24px;
+    display: flex; flex-direction: column; gap: 15px; max-width: 960px; width: 100%; margin: 0 auto;
+  }
+  .hero-empty { margin: auto 0; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 20px; }
+  .hero-empty h2 { font-size: 22px; font-weight: 800; letter-spacing: -0.02em; }
+  .preset-row { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
+  .chip {
+    padding: 8px 13px; border-radius: 999px; background: var(--panel); border: 1px solid var(--border);
+    color: var(--text); font-size: 12.5px; cursor: pointer;
+  }
+  .chip:hover { border-color: var(--accent); color: var(--accent); }
+
+  .bubble-row { display: flex; flex-direction: column; gap: 7px; }
+  .bubble-row.user { align-items: flex-end; }
+  .bubble-row.assistant { align-items: flex-start; }
+  .bubble { max-width: 82%; padding: 11px 15px; border-radius: 14px; font-size: 14px; line-height: 1.5; white-space: pre-wrap; }
+  .bubble-row.user .bubble { background: #1e293b; border: 1px solid #334155; }
+  .bubble-row.assistant .bubble { background: var(--panel); border: 1px solid var(--border); }
+  .traces { display: flex; flex-wrap: wrap; gap: 5px; }
+  .trace { font-size: 11px; font-family: var(--mono); color: var(--ok); background: rgba(52,211,153,0.08); border: 1px solid rgba(52,211,153,0.25); padding: 2px 8px; border-radius: 999px; }
+
+  .inline-card {
+    width: 100%; max-width: 820px; background: var(--panel); border: 1px solid var(--border);
+    border-radius: 14px; padding: 14px; display: flex; flex-direction: column; gap: 10px;
+  }
+  .pitch-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 10px; }
+  .pitch-box { background: var(--bg); border: 1px solid var(--border); border-radius: 11px; padding: 12px; display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; }
+  .pitch-box h4 { font-size: 13.5px; color: var(--accent); }
+  .job-theater { display: grid; grid-template-columns: 220px 1fr; gap: 14px; align-items: start; }
+  @media (max-width: 680px) { .job-theater { grid-template-columns: 1fr; } }
+  .phone { width: 100%; aspect-ratio: 9 / 16; background: #000; border-radius: 16px; overflow: hidden; border: 1.5px solid var(--border); }
+  .phone video, .phone img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .logs { font-family: var(--mono); font-size: 11.5px; color: var(--muted); background: var(--bg); padding: 9px; border-radius: 9px; max-height: 150px; overflow: auto; white-space: pre-wrap; }
+
+  .composer-wrap { flex-shrink: 0; border-top: 1px solid var(--border); background: var(--panel); padding: 12px 20px; }
+  .composer { max-width: 960px; margin: 0 auto; display: flex; gap: 8px; }
+  .composer input { flex: 1; padding: 11px 14px; font-size: 14px; }
+
+  .modal-backdrop {
+    position: fixed; inset: 0; background: rgba(5, 8, 14, 0.76); display: none;
+    align-items: center; justify-content: center; z-index: 40; padding: 16px;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal { background: var(--panel); border: 1px solid var(--border); border-radius: 16px; padding: 20px; width: 100%; max-width: 460px; display: flex; flex-direction: column; gap: 12px; }
+  .modal h3 { font-size: 16px; }
+  .modal label { font-size: 12px; color: var(--muted); display: block; margin-bottom: 4px; }
+  .modal input { width: 100%; }
+
+  .page-pad { padding: 20px 26px; max-width: 1140px; width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
   .card { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 16px; }
   .card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
-  .card-title { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.07em; color: var(--muted); }
-
-  .mcp-bar {
-    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
-    background: linear-gradient(135deg, rgba(56, 189, 248, 0.08), rgba(255, 225, 77, 0.06));
-    border: 1px solid rgba(56, 189, 248, 0.3); border-radius: 14px; padding: 14px 18px;
-  }
-  .mcp-code {
-    font-family: var(--mono); font-size: 12.5px; background: var(--bg);
-    padding: 7px 12px; border-radius: 9px; border: 1px solid var(--border); color: var(--accent);
-  }
-
-  .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
-  .w-card { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 11px 13px; }
-  .w-card.today { border-color: var(--ok); background: rgba(52, 211, 153, 0.06); }
+  .card-title { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+  .w-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 12px; }
+  .w-card { background: var(--bg); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+  .w-card.today { border-color: var(--ok); box-shadow: 0 0 0 1px var(--ok); }
+  .w-card img { width: 100%; height: 220px; object-fit: cover; object-position: center 15%; display: block; }
+  .w-card .wb { padding: 10px; font-size: 12px; }
   table.inv { width: 100%; border-collapse: collapse; font-size: 12.5px; }
   table.inv th, table.inv td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }
   table.inv th { color: var(--muted); font-size: 11px; text-transform: uppercase; }
-
-  .theater { display: grid; grid-template-columns: 270px 1fr; gap: 18px; align-items: start; }
-  @media (max-width: 820px) { .theater { grid-template-columns: 1fr; } }
-  .phone { width: 100%; aspect-ratio: 9 / 16; background: #000; border-radius: 20px; overflow: hidden; border: 2px solid var(--border); }
-  .phone video, .phone img { width: 100%; height: 100%; object-fit: cover; display: block; }
-  .qa-img { width: 100%; border-radius: 10px; border: 1px solid var(--border); display: block; }
-  .logs { font-family: var(--mono); font-size: 12px; color: #cbd5e1; background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 11px; max-height: 220px; overflow: auto; white-space: pre-wrap; }
-  .tabs { display: flex; gap: 6px; margin-bottom: 12px; flex-wrap: wrap; }
-  .tab { padding: 7px 12px; border-radius: 8px; font-size: 12px; font-weight: 600; background: var(--panel-2); border: 1px solid var(--border); color: var(--muted); cursor: pointer; }
-  .tab.active { color: var(--text); border-color: var(--accent); }
-  .panel { display: none; }
-  .panel.active { display: block; }
 </style>
 </head>
 <body>
 <header>
   <div class="brand">
-    <span class="dot"></span>
-    <h1>Deep Creator Sprite</h1>
-    <span class="pill gold">$0 LLM API · MCP-First</span>
+    <img class="avatar-sm" src="/api/cast/chloe-park/file/avatar-orig.jpg" alt="Chloe Park" onerror="this.style.display='none'" />
+    <div>
+      <h1>Chloe Park · Live Creator Endpoint</h1>
+      <div class="sub">Persistent Fly.io Sprite · Zero Secrets · Talk, Negotiate, &amp; Produce Brand UGC</div>
+    </div>
   </div>
   <div class="row" id="connStrip"></div>
-  <div class="row">
-    <select id="personaSelect"></select>
-    <button class="btn" id="btnCheckpoint">Checkpoint</button>
-  </div>
 </header>
 
-<main>
-  <section class="mcp-bar">
-    <div>
-      <div style="font-size:13px;font-weight:700">Connect from Claude Code, Codex, Gemini CLI, Antigravity, Cursor, or T3 Code</div>
-      <div style="font-size:12px;color:var(--muted);margin-top:2px">Your own agent subscription runs all reasoning. This Sprite runs Playwright, FFmpeg, Cast Bible storage, and zero-secret Connectors.</div>
-    </div>
-    <div class="row">
-      <code class="mcp-code" id="mcpUrl"></code>
-      <button class="btn primary" id="btnCopyMcp">Copy MCP URL</button>
-    </div>
-  </section>
-
-  <section class="card">
-    <div class="card-head">
-      <span class="card-title" id="castHeading">Cast Profile Card</span>
-      <div class="row">
-        <span class="pill on" id="weatherBadge">Weather...</span>
-        <input type="file" id="avatarUpload" accept="image/*" style="display:none" />
-        <button class="btn" id="btnUploadAvatar">Upload Avatar</button>
-        <button class="btn" id="btnRenderCard">Re-Render Card</button>
+<div class="shell">
+  <aside>
+    <div class="today-card">
+      <img id="todayPhoto" src="/api/cast/chloe-park/file/avatar-orig.jpg" alt="Today's look" />
+      <div class="today-meta">
+        <strong id="todayOutfit">Loading Vancouver wardrobe...</strong>
+        <span id="todayWeather">Checking live weather...</span>
       </div>
     </div>
-    <img id="profileCardImg" class="qa-img" alt="Cast Profile Card" />
-  </section>
 
-  <section class="card">
-    <div class="card-head">
-      <span class="card-title">9:16 Episode Review Theater</span>
-      <div class="row">
-        <select id="episodeSelect"></select>
-        <input type="file" id="clipUpload" accept="video/*" multiple style="display:none" />
-        <button class="btn" id="btnUploadClips">Upload Google Flow Clips</button>
-        <button class="btn primary" id="btnReassemble">Assemble Uploaded Clips</button>
-      </div>
+    <button class="btn primary" id="btnNewBrand">+ Pitch Your Brand to Chloe</button>
+
+    <div class="nav">
+      <button class="nav-btn active" data-view="sessions">Brand Sessions</button>
+      <button class="nav-btn" data-view="activity">Autonomous Feed</button>
+      <button class="nav-btn" data-view="bible">Cast Bible &amp; 10 Outfits</button>
+      <button class="nav-btn" data-view="videos">Delivered 9:16 Videos</button>
     </div>
-    <div id="episodeEmpty" style="font-size:13px;color:var(--muted)">No episodes yet — ask your coding agent over MCP to script &amp; render one.</div>
-    <div class="theater" id="episodeTheater" style="display:none">
-      <div>
-        <div class="phone" id="playerBox"></div>
-        <div class="row" style="justify-content:center;margin-top:10px">
-          <button class="btn" id="btnShowVideo">Video</button>
-          <button class="btn" id="btnShowCover">9:16 Cover</button>
+
+    <div style="flex:1;display:flex;flex-direction:column;min-height:0">
+      <div class="sec-lbl">Active Brand Collabs</div>
+      <div class="ses-list" id="sessionList"></div>
+    </div>
+  </aside>
+
+  <div class="workspace">
+    <!-- VIEW 1: BRAND COLLAB SESSIONS -->
+    <div class="view active" id="view-sessions">
+      <div class="brand-banner" id="brandBanner" style="display:none">
+        <div>
+          <strong id="bannerBrand">Brand Session</strong>
+          <span id="bannerUrl" style="font-size:12px;color:var(--muted);margin-left:8px"></span>
+        </div>
+        <div class="row">
+          <button class="btn" onclick="quickMsg('Pitch 3 zero-shill 9:16 video angles for our brand')">Pitch 3 Angles</button>
+          <button class="btn primary" onclick="quickMsg('Produce a 9:16 brand cut right now with live B-roll of our site')">Produce 9:16 Cut</button>
         </div>
       </div>
-      <div>
-        <div class="tabs">
-          <button class="tab active" data-t="qa">QA Contact Sheet</button>
-          <button class="tab" data-t="script">Script &amp; Flow Prompts</button>
-          <button class="tab" data-t="captions">Social Captions</button>
-          <button class="tab" data-t="review">QA Review</button>
+      <div class="chat-scroll" id="chatScroll"></div>
+      <div class="composer-wrap">
+        <div class="composer">
+          <input type="text" id="chatInput" placeholder="Talk to Chloe — pitch your brand, negotiate hooks, suggest ideas, or ask her to produce a 9:16 cut..." />
+          <button class="btn primary" id="btnSend">Send</button>
         </div>
-        <div class="panel active" id="p-qa"><img id="qaBeatsImg" class="qa-img" alt="QA Beats" /></div>
-        <div class="panel" id="p-script"><div class="logs" id="scriptBox"></div></div>
-        <div class="panel" id="p-captions"><div class="logs" id="captionsBox"></div></div>
-        <div class="panel" id="p-review"><div class="logs" id="reviewBox"></div></div>
       </div>
     </div>
-  </section>
 
-  <section class="card">
-    <div class="card-head"><span class="card-title">Weather-Matched Wardrobe &amp; Personal Belongings</span></div>
-    <div class="grid-3" id="wardrobeGrid" style="margin-bottom:14px"></div>
-    <table class="inv"><thead><tr><th>Category</th><th>Locked Specification</th><th>Continuity Rule</th></tr></thead><tbody id="belongingsBody"></tbody></table>
-  </section>
-</main>
+    <!-- VIEW 2: AUTONOMOUS ACTIVITY FEED -->
+    <div class="view" id="view-activity">
+      <div class="page-pad">
+        <section class="card">
+          <div class="card-head">
+            <span class="card-title">Autonomous Heartbeat &amp; Approval Queue (Fly Sprite Automations)</span>
+            <button class="btn primary" id="btnRunHeartbeat">Run Heartbeat Now</button>
+          </div>
+          <div id="activityFeed" style="display:flex;flex-direction:column;gap:10px"></div>
+        </section>
+      </div>
+    </div>
+
+    <!-- VIEW 3: CHLOE'S CAST BIBLE & 10 OUTFITS -->
+    <div class="view" id="view-bible">
+      <div class="page-pad">
+        <section class="card">
+          <div class="card-head"><span class="card-title">Chloe Park — Cast Profile Card</span></div>
+          <img id="profileCardImg" src="/api/cast/chloe-park/file/profile-card.png" style="width:100%;border-radius:11px;border:1px solid var(--border)" alt="Chloe Profile Card" />
+        </section>
+        <section class="card">
+          <div class="card-head"><span class="card-title">10 Weather-Matched Vancouver Outfits</span></div>
+          <div class="w-grid" id="wardrobeGrid"></div>
+        </section>
+        <section class="card">
+          <div class="card-head"><span class="card-title">Personal Belongings &amp; Continuity Inventory</span></div>
+          <table class="inv"><thead><tr><th>Category</th><th>Locked Specification</th><th>Reference</th></tr></thead><tbody id="belongingsBody"></tbody></table>
+        </section>
+      </div>
+    </div>
+
+    <!-- VIEW 4: DELIVERED VIDEOS -->
+    <div class="view" id="view-videos">
+      <div class="page-pad">
+        <section class="card">
+          <div class="card-head"><span class="card-title">Rendered 9:16 Brand &amp; Organic Cuts</span></div>
+          <div class="w-grid" id="videosGrid"></div>
+        </section>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- NEW BRAND MODAL -->
+<div class="modal-backdrop" id="brandModal">
+  <div class="modal">
+    <h3>Start a Brand Session with Chloe Park</h3>
+    <div><label>Brand / Product Name</label><input type="text" id="mBrandName" placeholder="e.g., Fly.io Sprites, BCPropertyCheck, or Your Startup" /></div>
+    <div><label>Product Website URL (used for live Exa research &amp; Playwright B-roll)</label><input type="text" id="mBrandUrl" placeholder="https://fly.io/sprites/" /></div>
+    <div><label>Campaign Goal</label><input type="text" id="mBrandGoal" placeholder="45s zero-shill 9:16 short + X replies" /></div>
+    <div class="row" style="justify-content:flex-end;margin-top:6px">
+      <button class="btn" id="mCancel">Cancel</button>
+      <button class="btn primary" id="mCreate">Start Session</button>
+    </div>
+  </div>
+</div>
 
 <script>
-let personas = [];
-let currentPersona = "sora-kim";
-let currentSlug = null;
+const PERSONA = "chloe-park";
+let chloe = null;
+let sessions = [];
+let currentSession = null;
+const jobPollers = new Map();
 
-async function api(path, opts) {
-  const res = await fetch(path, opts);
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-  return data;
+function esc(s) { return String(s ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;"); }
+async function api(p, opts) {
+  const r = await fetch(p, opts);
+  const d = await r.json();
+  if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+  return d;
 }
 
-document.getElementById("mcpUrl").textContent = `${location.origin}/mcp`;
-document.getElementById("btnCopyMcp").onclick = async () => {
-  await navigator.clipboard.writeText(`${location.origin}/mcp`);
-  const b = document.getElementById("btnCopyMcp");
-  b.textContent = "Copied!";
-  setTimeout(() => (b.textContent = "Copy MCP URL"), 1800);
-};
+function switchView(v) {
+  document.querySelectorAll(".nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.view === v));
+  document.querySelectorAll(".view").forEach((el) => el.classList.toggle("active", el.id === `view-${v}`));
+  if (v === "activity") loadActivity();
+  if (v === "bible") renderBible();
+  if (v === "videos") renderVideos();
+}
 
-async function loadAll() {
-  const [health, castData] = await Promise.all([api("/api/health"), api("/api/cast")]);
-  const strip = document.getElementById("connStrip");
-  strip.innerHTML = (health.connectors?.optionalTargets || [])
-    .map((c) => `<span class="pill ${c.connected ? "on" : ""}">${c.provider === "custom_api" ? "buffer" : c.provider}</span>`)
-    .join("");
+async function bootstrap() {
+  const [health, cast, weather, sesData] = await Promise.all([
+    api("/api/health"),
+    api(`/api/cast/${PERSONA}`),
+    api(`/api/cast/${PERSONA}/weather`).catch(() => null),
+    api("/api/sessions"),
+  ]);
+  chloe = cast;
 
-  personas = castData.personas || [];
-  const sel = document.getElementById("personaSelect");
-  sel.innerHTML = personas.map((p) => `<option value="${p.id}">${p.displayName} (${p.id})</option>`).join("");
-  if (personas.length && !personas.some((p) => p.id === currentPersona)) {
-    currentPersona = personas[0].id;
+  document.getElementById("connStrip").innerHTML =
+    (health.connectors?.optionalTargets || [])
+      .map((c) => `<span class="pill ${c.connected ? "on" : ""}">${c.provider === "custom_api" ? "buffer" : c.provider}</span>`)
+      .join("") + `<span class="pill gold">MCP /mcp</span>`;
+
+  document.getElementById("todayWeather").textContent = weather?.weather?.summary || "Vancouver, BC";
+  const rec = weather?.recommendedOutfit || "";
+  document.getElementById("todayOutfit").textContent = rec.split(":")[0] || "Today's Look";
+  const matchedOutfit = (chloe.bible?.wardrobe || []).find((w) => rec.toLowerCase().includes(w.name.toLowerCase()));
+  if (matchedOutfit?.referencePrompt?.startsWith("wardrobe/")) {
+    document.getElementById("todayPhoto").src = `/api/cast/${PERSONA}/file/${matchedOutfit.referencePrompt}`;
   }
-  sel.value = currentPersona;
-  await renderPersona();
-}
 
-async function renderPersona() {
-  const p = personas.find((x) => x.id === currentPersona);
-  if (!p) return;
-  document.getElementById("castHeading").textContent = `${p.displayName} — Cast Profile Card`;
-  const cardImg = document.getElementById("profileCardImg");
-  cardImg.src = `/api/cast/${encodeURIComponent(p.id)}/file/profile-card.png?t=${Date.now()}`;
-  cardImg.style.display = p.hasProfileCard ? "block" : "none";
-
-  const w = await api(`/api/cast/${encodeURIComponent(p.id)}/weather`).catch(() => null);
-  document.getElementById("weatherBadge").textContent = w?.weather?.summary || "Weather n/a";
-  const rec = (w?.recommendedOutfit || "").toLowerCase();
-  document.getElementById("wardrobeGrid").innerHTML = (p.bible?.wardrobe || [])
-    .map((o) => {
-      const today = rec.includes(o.name.toLowerCase());
-      return `<div class="w-card ${today ? "today" : ""}">
-        <div style="font-size:10.5px;color:var(--blue);font-weight:700">${o.weatherTag}${today ? " · TODAY" : ""}</div>
-        <div style="font-weight:700;margin-top:2px">${o.name}</div>
-        <div style="font-size:12px;color:var(--muted);margin-top:4px">${o.garments}</div>
-      </div>`;
-    })
-    .join("");
-
-  document.getElementById("belongingsBody").innerHTML = (p.bible?.belongings || [])
-    .map((b) => `<tr><td><strong>${b.category}</strong></td><td>${b.spec}</td><td style="color:var(--muted)">${b.referenceNote}</td></tr>`)
-    .join("");
-
-  const epSel = document.getElementById("episodeSelect");
-  epSel.innerHTML = (p.episodes || []).map((s) => `<option value="${s}">${s}</option>`).join("");
-  if (p.episodes?.length) {
-    currentSlug = p.episodes[0];
-    epSel.value = currentSlug;
-    await renderEpisode(currentSlug);
+  sessions = sesData.sessions || [];
+  renderSessionList();
+  if (!currentSession && sessions.length > 0) {
+    await openSession(sessions[0].id);
   } else {
-    currentSlug = null;
-    document.getElementById("episodeEmpty").style.display = "block";
-    document.getElementById("episodeTheater").style.display = "none";
+    renderChat();
   }
 }
 
-async function renderEpisode(slug) {
-  const ep = await api(`/api/episodes/${encodeURIComponent(currentPersona)}/${encodeURIComponent(slug)}`);
-  document.getElementById("episodeEmpty").style.display = "none";
-  document.getElementById("episodeTheater").style.display = "grid";
-  const base = `/api/media/${encodeURIComponent(currentPersona)}/${encodeURIComponent(slug)}`;
-  const player = document.getElementById("playerBox");
-  window.__show = (mode) => {
-    if (mode === "cover" && ep.hasCover) {
-      player.innerHTML = `<img src="${base}/cover-9x16.jpg?t=${Date.now()}" alt="Cover" />`;
-    } else if (ep.hasFinalMp4) {
-      player.innerHTML = `<video controls playsinline src="${base}/final.mp4?t=${Date.now()}"></video>`;
-    } else {
-      player.innerHTML = `<div style="padding:20px;color:var(--muted);font-size:12px">Upload clips or run render_episode over MCP.</div>`;
-    }
-  };
-  window.__show(ep.hasFinalMp4 ? "video" : "cover");
-  document.getElementById("qaBeatsImg").src = ep.hasQaBeats ? `${base}/qa/qa-beats.png?t=${Date.now()}` : "";
-  document.getElementById("scriptBox").textContent = ep.scriptMd || "No SCRIPT.md";
-  document.getElementById("captionsBox").textContent = ep.captionsMd || "No CAPTIONS.md";
-  document.getElementById("reviewBox").textContent = ep.reviewMd || "No REVIEW.md";
+function renderSessionList() {
+  const box = document.getElementById("sessionList");
+  box.innerHTML = sessions.map((s) => `<button class="ses-btn ${currentSession?.id === s.id ? "active" : ""}" onclick="openSession('${esc(s.id)}')">
+    <strong>${esc(s.brand.name)}</strong>
+    <span>${s.messageCount} msgs</span>
+  </button>`).join("");
 }
 
-document.getElementById("personaSelect").onchange = (e) => { currentPersona = e.target.value; renderPersona(); };
-document.getElementById("episodeSelect").onchange = (e) => { currentSlug = e.target.value; renderEpisode(currentSlug); };
-document.getElementById("btnShowVideo").onclick = () => window.__show?.("video");
-document.getElementById("btnShowCover").onclick = () => window.__show?.("cover");
-document.getElementById("btnUploadAvatar").onclick = () => document.getElementById("avatarUpload").click();
-document.getElementById("avatarUpload").onchange = async (e) => {
-  const f = e.target.files?.[0];
-  if (!f) return;
-  const form = new FormData();
-  form.append("file", f, f.name);
-  await api(`/api/cast/${encodeURIComponent(currentPersona)}/avatar`, { method: "POST", body: form });
-  await loadAll();
-};
-document.getElementById("btnRenderCard").onclick = async () => {
-  await api(`/api/cast/${encodeURIComponent(currentPersona)}/render-card`, { method: "POST" });
-  await loadAll();
-};
-document.getElementById("btnUploadClips").onclick = () => { if (currentSlug) document.getElementById("clipUpload").click(); };
-document.getElementById("clipUpload").onchange = async (e) => {
-  if (!e.target.files?.length || !currentSlug) return;
-  const form = new FormData();
-  form.append("kind", "clips");
-  for (const f of e.target.files) form.append("files", f, f.name);
-  await api(`/api/episodes/${encodeURIComponent(currentPersona)}/${encodeURIComponent(currentSlug)}/upload`, { method: "POST", body: form });
-  await renderEpisode(currentSlug);
-};
-document.getElementById("btnReassemble").onclick = async () => {
-  if (!currentSlug) return;
-  await api(`/api/episodes/${encodeURIComponent(currentPersona)}/${encodeURIComponent(currentSlug)}/render`, {
+async function openSession(id) {
+  const data = await api(`/api/sessions/${encodeURIComponent(id)}`);
+  currentSession = data.session;
+  document.getElementById("brandBanner").style.display = "flex";
+  document.getElementById("bannerBrand").textContent = `Collab: ${currentSession.brand.name}`;
+  document.getElementById("bannerUrl").textContent = currentSession.brand.url || "";
+  renderSessionList();
+  renderChat();
+  switchView("sessions");
+}
+window.openSession = openSession;
+
+async function startPreset(name, url, firstPrompt) {
+  const res = await api("/api/sessions", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ mode: "uploaded-clips" }),
+    body: JSON.stringify({ personaId: PERSONA, brandName: name, brandUrl: url }),
   });
-  alert("Assembly started on Sprite — refresh in ~30s to watch final.mp4.");
-};
-document.getElementById("btnCheckpoint").onclick = async () => {
-  const b = document.getElementById("btnCheckpoint");
-  b.disabled = true;
-  await api("/api/checkpoints", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ comment: "viewer" }) });
-  b.textContent = "Saved!";
-  setTimeout(() => { b.textContent = "Checkpoint"; b.disabled = false; }, 1800);
-};
-document.querySelectorAll(".tab").forEach((t) => {
-  t.onclick = () => {
-    document.querySelectorAll(".tab").forEach((x) => x.classList.remove("active"));
-    document.querySelectorAll(".panel").forEach((x) => x.classList.remove("active"));
-    t.classList.add("active");
-    document.getElementById(`p-${t.dataset.t}`).classList.add("active");
-  };
-});
+  currentSession = res.session;
+  await bootstrap();
+  await openSession(res.session.id);
+  if (firstPrompt) await quickMsg(firstPrompt);
+}
+window.startPreset = startPreset;
 
-loadAll();
+function renderCard(card) {
+  const d = card.data || {};
+  if (card.type === "brand_pitches") {
+    return `<div class="inline-card">
+      <div class="row" style="justify-content:space-between">
+        <strong>Chloe's 3 Zero-Shill Angles for ${esc(d.brand)}</strong>
+        <span class="pill on">${esc(d.weather || "Live Vancouver Weather")}</span>
+      </div>
+      <div class="pitch-grid">
+        ${(d.pitches || []).map((p) => `<div class="pitch-box">
+          <h4>#${p.number} ${esc(p.title)}</h4>
+          <div><strong>Hook:</strong> "${esc(p.hook)}"</div>
+          <div style="color:var(--muted)"><strong>Receipt:</strong> ${esc(p.receipt)}</div>
+          <button class="btn primary" style="margin-top:auto" onclick="quickMsg('Love #${p.number} (${esc(p.title).replace(/'/g,"")}) — produce this 9:16 video right now')">Produce #${p.number}</button>
+        </div>`).join("")}
+      </div>
+    </div>`;
+  }
+  if (card.type === "episode_job") {
+    const jid = esc(d.jobId);
+    setTimeout(() => pollJob(d.jobId), 80);
+    return `<div class="inline-card" id="ejob-${jid}">
+      <div class="row" style="justify-content:space-between">
+        <strong>Producing ${esc(d.brand)} 9:16 Cut · ${jid}</strong>
+        <span class="pill" id="ejob-st-${jid}">starting</span>
+      </div>
+      <div id="ejob-body-${jid}" class="logs">Running Playwright B-roll + Deepgram Nova-3 + FFmpeg -14.5 LUFS...</div>
+    </div>`;
+  }
+  if (card.type === "social_reply") {
+    return `<div class="inline-card">
+      <strong>Chloe Park (X / Social Reply for ${esc(d.brand)})</strong>
+      <div style="padding:10px 12px;background:var(--bg);border-radius:10px;border-left:3px solid var(--accent);font-size:14.5px">"${esc(d.reply)}"</div>
+    </div>`;
+  }
+  return "";
+}
+
+function pollJob(jobId) {
+  if (!jobId || jobPollers.has(jobId)) return;
+  const tick = async () => {
+    try {
+      const job = await api(`/api/jobs/${encodeURIComponent(jobId)}`);
+      const st = document.getElementById(`ejob-st-${jobId}`);
+      const body = document.getElementById(`ejob-body-${jobId}`);
+      if (!st || !body) { clearInterval(jobPollers.get(jobId)); jobPollers.delete(jobId); return; }
+      st.textContent = job.state;
+      if (job.state === "ready") {
+        st.className = "pill on";
+        clearInterval(jobPollers.get(jobId));
+        jobPollers.delete(jobId);
+        const base = `/api/media/${encodeURIComponent(job.personaId)}/${encodeURIComponent(job.episodeSlug)}`;
+        body.className = "job-theater";
+        body.innerHTML = `<div class="phone"><video controls playsinline poster="${base}/cover-9x16.jpg" src="${base}/final.mp4"></video></div>
+          <div style="display:flex;flex-direction:column;gap:8px">
+            <div class="row">
+              <span class="pill on">${job.assemble?.durationSec}s</span>
+              <span class="pill on">${job.assemble?.audioCheck?.integrated_lufs} LUFS</span>
+              <span class="pill on">${job.assemble?.audioCheck?.true_peak_dbtp} dBTP</span>
+            </div>
+            <img src="${base}/qa/qa-beats.png" style="width:100%;border-radius:10px;border:1px solid var(--border)" alt="QA Beats" />
+          </div>`;
+      } else {
+        body.textContent = (job.logs || []).join("\n");
+        if (job.state === "failed") { clearInterval(jobPollers.get(jobId)); jobPollers.delete(jobId); }
+      }
+    } catch {}
+  };
+  tick();
+  jobPollers.set(jobId, setInterval(tick, 2500));
+}
+
+function renderChat() {
+  const scroll = document.getElementById("chatScroll");
+  if (!currentSession || currentSession.messages.length === 0) {
+    scroll.innerHTML = `<div class="hero-empty">
+      <h2>Collaborate with Chloe Park</h2>
+      <div style="font-size:13.5px;color:var(--muted);max-width:560px">Pitch your brand, negotiate hooks &amp; documentary receipts, or ask Chloe to shoot a 9:16 short — using her real Vancouver weather-matched wardrobe, Playwright B-roll, Deepgram Nova-3 captions, and FFmpeg -14.5 LUFS mastering.</div>
+      <div class="preset-row">
+        <button class="chip" onclick="startPreset('Fly.io Sprites','https://fly.io/sprites/','Hey Chloe! Can you pitch 3 zero-shill 9:16 video angles for Fly.io Sprites and Connectors?')">Pitch Fly.io Sprites</button>
+        <button class="chip" onclick="startPreset('BCPropertyCheck','https://bcpropertycheck.com','Hey Chloe, pitch 3 local Vancouver housing angles for today weather')">Pitch BCPropertyCheck</button>
+        <button class="chip" onclick="startPreset('Deepgram','https://deepgram.com','Hey Chloe, let us brainstorm a non-ad-read short showing how real creators use Deepgram Nova-3')">Pitch Deepgram</button>
+        <button class="chip" onclick="document.getElementById('brandModal').classList.add('open')">+ Pitch Your Own Brand</button>
+      </div>
+    </div>`;
+    return;
+  }
+  scroll.innerHTML = currentSession.messages.map((m) => `<div class="bubble-row ${m.role}">
+    ${m.toolTraces?.length ? `<div class="traces">${m.toolTraces.map((t) => `<span class="trace">${esc(t.name)}: ${esc(t.summary)}</span>`).join("")}</div>` : ""}
+    <div class="bubble">${esc(m.content)}</div>
+    ${(m.cards || []).map(renderCard).join("")}
+  </div>`).join("");
+  scroll.scrollTop = scroll.scrollHeight;
+}
+
+async function quickMsg(text) {
+  document.getElementById("chatInput").value = text;
+  await sendMessage();
+}
+window.quickMsg = quickMsg;
+
+async function sendMessage() {
+  const inp = document.getElementById("chatInput");
+  const msg = inp.value.trim();
+  if (!msg) return;
+  inp.value = "";
+  if (!currentSession) {
+    const res = await api("/api/sessions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ personaId: PERSONA, brandName: "Custom Brand", brandUrl: "" }),
+    });
+    currentSession = res.session;
+  }
+  currentSession.messages.push({ id: "tmp", role: "user", content: msg, timestamp: new Date().toISOString() });
+  renderChat();
+  const scroll = document.getElementById("chatScroll");
+  const wait = document.createElement("div");
+  wait.className = "bubble-row assistant";
+  wait.innerHTML = `<div class="bubble" style="color:var(--muted)">Chloe is thinking &amp; checking Exa / Pinecone...</div>`;
+  scroll.appendChild(wait);
+  scroll.scrollTop = scroll.scrollHeight;
+
+  const btn = document.getElementById("btnSend");
+  btn.disabled = true;
+  try {
+    const res = await api(`/api/sessions/${encodeURIComponent(currentSession.id)}/message`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message: msg }),
+    });
+    currentSession = res.session;
+    await bootstrap();
+    renderChat();
+  } catch (err) {
+    wait.innerHTML = `<div class="bubble" style="color:var(--err)">Error: ${esc(err.message)}</div>`;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function loadActivity() {
+  const data = await api("/api/activity");
+  const box = document.getElementById("activityFeed");
+  if (!data.activity?.length) {
+    box.innerHTML = `<div style="font-size:13px;color:var(--muted)">No autonomous dispatches yet — click Run Heartbeat Now.</div>`;
+    return;
+  }
+  box.innerHTML = data.activity.map((a) => `<div class="w-card" style="padding:13px">
+    <div class="row" style="justify-content:space-between;margin-bottom:6px">
+      <strong>${esc(a.title)}</strong>
+      <div class="row">
+        <span class="pill ${a.status === "approved" ? "on" : ""}">${esc(a.status)}</span>
+        ${a.status === "pending_approval" ? `<button class="btn primary" onclick="decideAct('${esc(a.id)}','approved')">Approve</button><button class="btn" onclick="decideAct('${esc(a.id)}','rejected')">Reject</button>` : ""}
+      </div>
+    </div>
+    <div style="font-size:13px;white-space:pre-wrap;margin-bottom:6px">${esc(a.body)}</div>
+    <div style="font-size:11px;font-family:var(--mono);color:var(--muted)">${esc(a.weather || "")} · ${esc((a.outfit || "").split(":")[0])}</div>
+  </div>`).join("");
+}
+
+window.decideAct = async (id, status) => {
+  await api(`/api/activity/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ status }),
+  });
+  loadActivity();
+};
+
+async function renderBible() {
+  if (!chloe) return;
+  const w = await api(`/api/cast/${PERSONA}/weather`).catch(() => null);
+  const rec = (w?.recommendedOutfit || "").toLowerCase();
+  document.getElementById("wardrobeGrid").innerHTML = (chloe.bible?.wardrobe || []).map((o) => {
+    const isToday = rec.includes(o.name.toLowerCase());
+    const imgUrl = o.referencePrompt?.startsWith("wardrobe/") ? `/api/cast/${PERSONA}/file/${o.referencePrompt}` : "";
+    return `<div class="w-card ${isToday ? "today" : ""}">
+      ${imgUrl ? `<img src="${imgUrl}" alt="${esc(o.name)}" />` : ""}
+      <div class="wb">
+        <div style="font-size:10.5px;color:var(--blue);font-weight:700">${esc(o.weatherTag)}${isToday ? " · TODAY" : ""}</div>
+        <div style="font-weight:700;margin-top:2px">${esc(o.name)}</div>
+        <div style="color:var(--muted);margin-top:3px">${esc(o.garments)}</div>
+      </div>
+    </div>`;
+  }).join("");
+  document.getElementById("belongingsBody").innerHTML = (chloe.bible?.belongings || []).map((b) =>
+    `<tr><td><strong>${esc(b.category)}</strong></td><td>${esc(b.spec)}</td><td style="color:var(--muted)">${esc(b.referenceNote)}</td></tr>`,
+  ).join("");
+}
+
+async function renderVideos() {
+  const cast = await api(`/api/cast/${PERSONA}`);
+  const grid = document.getElementById("videosGrid");
+  if (!cast.episodes?.length) {
+    grid.innerHTML = `<div style="font-size:13px;color:var(--muted)">No videos rendered yet — ask Chloe in a Brand Session to produce one!</div>`;
+    return;
+  }
+  grid.innerHTML = cast.episodes.map((slug) => {
+    const base = `/api/media/${PERSONA}/${encodeURIComponent(slug)}`;
+    return `<div class="w-card" style="padding:10px;display:flex;flex-direction:column;gap:8px">
+      <div style="font-family:var(--mono);font-size:11px;color:var(--accent)">${esc(slug)}</div>
+      <div class="phone"><video controls playsinline poster="${base}/cover-9x16.jpg" src="${base}/final.mp4"></video></div>
+    </div>`;
+  }).join("");
+}
+
+document.querySelectorAll(".nav-btn").forEach((b) => (b.onclick = () => switchView(b.dataset.view)));
+document.getElementById("btnSend").onclick = sendMessage;
+document.getElementById("chatInput").onkeydown = (e) => { if (e.key === "Enter") sendMessage(); };
+document.getElementById("btnNewBrand").onclick = () => document.getElementById("brandModal").classList.add("open");
+document.getElementById("mCancel").onclick = () => document.getElementById("brandModal").classList.remove("open");
+document.getElementById("mCreate").onclick = async () => {
+  const name = document.getElementById("mBrandName").value.trim() || "Custom Brand";
+  const url = document.getElementById("mBrandUrl").value.trim();
+  const goal = document.getElementById("mBrandGoal").value.trim();
+  document.getElementById("brandModal").classList.remove("open");
+  const res = await api("/api/sessions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ personaId: PERSONA, brandName: name, brandUrl: url, goal }),
+  });
+  currentSession = res.session;
+  await bootstrap();
+  await openSession(res.session.id);
+};
+document.getElementById("btnRunHeartbeat").onclick = async () => {
+  const b = document.getElementById("btnRunHeartbeat");
+  b.disabled = true;
+  b.textContent = "Running Heartbeat...";
+  try {
+    await api("/api/heartbeat", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ personaId: PERSONA }) });
+    await loadActivity();
+  } finally {
+    b.disabled = false;
+    b.textContent = "Run Heartbeat Now";
+  }
+};
+
+bootstrap();
 </script>
 </body>
 </html>

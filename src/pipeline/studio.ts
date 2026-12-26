@@ -280,6 +280,13 @@ export function startRenderEpisodeJob(params: {
           }
         }
 
+        const heroWardrobePath = path.join(framesDir, "hero-wardrobe.jpg");
+        let coverFrameRel = "frames/frame-01.png";
+        try {
+          await fs.access(heroWardrobePath);
+          coverFrameRel = "frames/hero-wardrobe.jpg";
+        } catch {}
+
         plan = {
           clips: clipFiles,
           broll: brollPlans,
@@ -287,7 +294,7 @@ export function startRenderEpisodeJob(params: {
           caption_y: 1220,
           replacements: [],
           cover: {
-            frame: "frames/frame-01.png",
+            frame: coverFrameRel,
             kicker: bundle.coverKicker,
             title: bundle.coverTitle,
             out: "cover-9x16.jpg",

@@ -29,6 +29,17 @@ import {
   listRoutines,
   toggleRoutine,
 } from "../agent/routines.ts";
+import {
+  createBrandSession,
+  getSession,
+  listSessions,
+  runBrandSessionTurn,
+} from "../agent/sessions.ts";
+import {
+  listActivity,
+  runAutonomousHeartbeat,
+  updateActivityStatus,
+} from "../agent/heartbeat.ts";
 
 const PORT = Number.parseInt(process.env.PORT || "8080", 10);
 const PUBLIC_DIR = path.resolve(process.cwd(), "public");
@@ -182,6 +193,76 @@ const server = Bun.serve({
           buffer,
           timestamp: new Date().toISOString(),
         });
+      }
+
+      // --- BRAND COLLAB SESSIONS WITH CHLOE PARK (UGC CREATOR ENDPOINT) ---
+      if (pathname === "/api/sessions" && req.method === "GET") {
+        return json({ sessions: await listSessions() });
+      }
+      if (pathname === "/api/sessions" && req.method === "POST") {
+        const body = (await req.json()) as {
+          personaId?: string;
+          brandName?: string;
+          brandUrl?: string;
+          goal?: string;
+        };
+        const session = await createBrandSession({
+          personaId: body.personaId ? safeSegment(body.personaId) : "chloe-park",
+          brand: {
+            name: body.brandName || "Fly.io Sprites",
+            url: body.brandUrl || "",
+            goal: body.goal || "Authentic receipts-not-shill 9:16 UGC & X content",
+          },
+        });
+        return json({ ok: true, session }, 201);
+      }
+      const sesMatch = pathname.match(/^\/api\/sessions\/([^/]+)$/);
+      if (sesMatch && req.method === "GET") {
+        const session = await getSession(safeSegment(sesMatch[1]));
+        if (!session) return json({ error: "Session not found" }, 404);
+        return json({ session });
+      }
+      const sesMsgMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/message$/);
+      if (sesMsgMatch && req.method === "POST") {
+        const body = (await req.json()) as { message?: string };
+        if (!body.message?.trim()) return json({ error: "message is required" }, 400);
+        const ownerToken = process.env.OWNER_TOKEN;
+        const provided = req.headers.get("x-owner-token") || "";
+        const allowRender = !ownerToken || provided === ownerToken;
+        const out = await runBrandSessionTurn({
+          sessionId: safeSegment(sesMsgMatch[1]),
+          userMessage: body.message.trim(),
+          allowRender,
+        });
+        return json({ ok: true, ...out });
+      }
+
+      // --- AUTONOMOUS HEARTBEAT & APPROVAL ACTIVITY FEED ---
+      if (pathname === "/api/activity" && req.method === "GET") {
+        return json({ activity: await listActivity() });
+      }
+      if (pathname === "/api/heartbeat" && req.method === "POST") {
+        const body = (await req.json().catch(() => ({}))) as {
+          personaId?: string;
+          brandName?: string;
+          topicQuery?: string;
+        };
+        const entry = await runAutonomousHeartbeat({
+          personaId: body.personaId ? safeSegment(body.personaId) : "chloe-park",
+          brandName: body.brandName,
+          topicQuery: body.topicQuery,
+        });
+        return json({ ok: true, entry }, 201);
+      }
+      const actMatch = pathname.match(/^\/api\/activity\/([^/]+)$/);
+      if (actMatch && req.method === "PATCH") {
+        const body = (await req.json()) as { status?: "approved" | "rejected" };
+        if (body.status !== "approved" && body.status !== "rejected") {
+          return json({ error: "status must be approved or rejected" }, 400);
+        }
+        const updated = await updateActivityStatus(safeSegment(actMatch[1]), body.status);
+        if (!updated) return json({ error: "Activity not found" }, 404);
+        return json({ ok: true, entry: updated });
       }
 
       // Cast Bible endpoints
