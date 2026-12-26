@@ -569,5 +569,25 @@ describe("Deterministic Multi-Tenant Privacy, Contractor Lifecycle & Recovery", 
       secret,
     );
     expect(verifyProxyAuthHeader(expiredHdr, secret)).toBeNull();
+
+    // Gateway secret loaded from <DATA_ROOT>/.gateway.secret persists across restarts
+    const prevEnv = process.env.SPRITE_GATEWAY_SECRET;
+    delete process.env.SPRITE_GATEWAY_SECRET;
+    try {
+      const gwFile = path.join(process.env.DATA_ROOT!, ".gateway.secret");
+      fs.writeFileSync(gwFile, secret + "\n", { mode: 0o600 });
+      const proxied = await reqJson("/api/tenant/workspace", {
+        headers: { "X-Chloe-Proxy-Auth": validHdr },
+      });
+      expect(proxied.status).toBe(200);
+      expect((proxied.json.isolation as Record<string, string>).customerId).toBe("cust_acme_1234abcd");
+
+      const forged = await reqJson("/api/tenant/workspace", {
+        headers: { "X-Chloe-Proxy-Auth": signProxyAuthHeader({ customerId: "cust_acme_1234abcd", email: "a@acme.test", brandName: "Acme" }, "wrong-secret") },
+      });
+      expect(forged.status).toBe(401);
+    } finally {
+      if (prevEnv !== undefined) process.env.SPRITE_GATEWAY_SECRET = prevEnv;
+    }
   });
 });

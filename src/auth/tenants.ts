@@ -26,6 +26,32 @@ function getDataRoot(): string {
 const signingKeyCache = new Map<string, Buffer>();
 const authDbCache = new Map<string, Database>();
 const ownerTokenCache = new Map<string, string>();
+const gatewaySecretCache = new Map<string, string>();
+
+/**
+ * Optional shared secret for trusted commercial billing gateways (e.g. Cloudflare Worker + D1).
+ * Fail-closed when unconfigured: never auto-generates a file. Reads `process.env.SPRITE_GATEWAY_SECRET`
+ * first, then falls back to `<DATA_ROOT>/.gateway.secret` (0600) so the secret persists cleanly
+ * across Sprite restarts and checkpoints.
+ */
+export async function getGatewaySecret(): Promise<string> {
+  const fromEnv = process.env.SPRITE_GATEWAY_SECRET?.trim();
+  if (fromEnv) return fromEnv;
+
+  const root = getDataRoot();
+  const cached = gatewaySecretCache.get(root);
+  if (cached) return cached;
+
+  const secretPath = path.join(root, ".gateway.secret");
+  try {
+    const raw = (await fs.readFile(secretPath, "utf-8")).trim();
+    if (raw.length >= 16) {
+      gatewaySecretCache.set(root, raw);
+      return raw;
+    }
+  } catch {}
+  return "";
+}
 
 async function getSigningKey(): Promise<Buffer> {
   if (process.env.SESSION_SIGNING_SECRET) {
@@ -468,8 +494,12 @@ export function verifyProxyAuthHeader(
  * NEVER trusts unsigned X-Customer-Id, query params, or JSON body fields.
  */
 export async function authenticateRequest(req: Request): Promise<AuthContext | null> {
-  const proxyVerified = verifyProxyAuthHeader(req.headers.get("x-chloe-proxy-auth"));
-  if (proxyVerified) return proxyVerified;
+  const proxyHeader = req.headers.get("x-chloe-proxy-auth");
+  if (proxyHeader) {
+    const gatewaySecret = await getGatewaySecret();
+    const proxyVerified = verifyProxyAuthHeader(proxyHeader, gatewaySecret);
+    if (proxyVerified) return proxyVerified;
+  }
 
   const authHeader = req.headers.get("authorization") || "";
   if (authHeader.toLowerCase().startsWith("bearer ")) {
