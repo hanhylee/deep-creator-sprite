@@ -1,0 +1,21 @@
+{
+  "name": "deep-creator-sprite",
+  "version": "0.1.0",
+  "private": false,
+  "description": "Zero-secret autonomous AI Creator Studio Agent running on a Fly.io Sprite with Sprites Connectors (Deepgram, Pinecone, Exa, OpenRouter, GitHub, Box, Buffer), Playwright, and FFmpeg.",
+  "type": "module",
+  "scripts": {
+    "dev": "bun run --watch src/server/index.ts",
+    "start": "bun run src/server/index.ts",
+    "cli": "bun run src/cli.ts",
+    "typecheck": "bunx tsc --noEmit",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "playwright": "^1.52.0"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.2.0",
+    "typescript": "^5.8.0"
+  }
+}

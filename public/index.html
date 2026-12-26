@@ -1,0 +1,600 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Deep Creator Sprite — Fly.io Hack-mas</title>
+<style>
+  :root {
+    --bg: #0b0e14;
+    --panel: #121722;
+    --panel-2: #181f2e;
+    --border: #252f44;
+    --text: #eef2ff;
+    --muted: #94a3b8;
+    --accent: #ffe14d;
+    --ok: #34d399;
+    --warn: #f59e0b;
+    --err: #fb7185;
+    --blue: #38bdf8;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    min-height: 100vh;
+    line-height: 1.45;
+  }
+  header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 14px 22px;
+    border-bottom: 1px solid var(--border);
+    background: rgba(18, 23, 34, 0.92);
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    backdrop-filter: blur(10px);
+  }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .dot {
+    width: 10px; height: 10px; border-radius: 999px;
+    background: var(--ok); box-shadow: 0 0 12px var(--ok);
+  }
+  .brand h1 { font-size: 16px; font-weight: 700; letter-spacing: -0.02em; }
+  .tag {
+    font-size: 11px; font-weight: 700; text-transform: uppercase;
+    letter-spacing: 0.06em; padding: 3px 8px; border-radius: 999px;
+    background: rgba(255, 225, 77, 0.14); color: var(--accent);
+    border: 1px solid rgba(255, 225, 77, 0.3);
+  }
+  .conn-strip { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .pill {
+    font-size: 11px; font-family: var(--mono); padding: 4px 9px;
+    border-radius: 999px; border: 1px solid var(--border);
+    background: var(--panel-2); color: var(--muted);
+    display: inline-flex; align-items: center; gap: 6px;
+  }
+  .pill.on { color: var(--ok); border-color: rgba(52, 211, 153, 0.35); background: rgba(52, 211, 153, 0.08); }
+  .pill .pdot { width: 6px; height: 6px; border-radius: 999px; background: currentColor; }
+
+  .layout {
+    display: grid;
+    grid-template-columns: 300px 1fr;
+    min-height: calc(100vh - 59px);
+  }
+  @media (max-width: 920px) {
+    .layout { grid-template-columns: 1fr; }
+  }
+  aside {
+    border-right: 1px solid var(--border);
+    background: var(--panel);
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  main {
+    padding: 20px 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+    max-width: 1220px;
+  }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 16px;
+  }
+  .card-head {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 10px; margin-bottom: 12px;
+  }
+  .card-title { font-size: 13px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+  label { font-size: 12px; color: var(--muted); display: block; margin-bottom: 6px; }
+  select, input[type="text"] {
+    width: 100%; background: var(--panel-2); color: var(--text);
+    border: 1px solid var(--border); border-radius: 10px;
+    padding: 10px 12px; font-size: 14px; font-family: inherit;
+    outline: none;
+  }
+  select:focus, input[type="text"]:focus { border-color: var(--blue); }
+  .btn {
+    border: 1px solid var(--border); background: var(--panel-2); color: var(--text);
+    padding: 9px 14px; border-radius: 10px; font-size: 13px; font-weight: 600;
+    cursor: pointer; transition: 0.15s ease; white-space: nowrap;
+  }
+  .btn:hover { border-color: var(--blue); }
+  .btn.primary {
+    background: var(--accent); color: #0b0e14; border-color: var(--accent); font-weight: 700;
+  }
+  .btn.primary:hover { filter: brightness(1.06); }
+  .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+  .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+  .grow { flex: 1; min-width: 220px; }
+
+  .ep-list { display: flex; flex-direction: column; gap: 6px; max-height: 280px; overflow: auto; }
+  .ep-item {
+    text-align: left; width: 100%; padding: 9px 11px; border-radius: 10px;
+    background: var(--panel-2); border: 1px solid transparent; color: var(--text);
+    font-size: 12px; font-family: var(--mono); cursor: pointer;
+  }
+  .ep-item:hover, .ep-item.active { border-color: var(--accent); }
+
+  .bible-box {
+    font-size: 12px; color: var(--muted); white-space: pre-wrap;
+    max-height: 210px; overflow: auto; background: var(--bg);
+    padding: 10px; border-radius: 10px; border: 1px solid var(--border);
+  }
+
+  .steps {
+    display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; margin-bottom: 12px;
+  }
+  @media (max-width: 760px) { .steps { grid-template-columns: repeat(3, 1fr); } }
+  .step {
+    padding: 8px 10px; border-radius: 10px; background: var(--panel-2);
+    border: 1px solid var(--border); font-size: 11px; font-weight: 700;
+    text-align: center; color: var(--muted); text-transform: uppercase;
+  }
+  .step.active { border-color: var(--accent); color: var(--accent); }
+  .step.done { border-color: rgba(52, 211, 153, 0.45); color: var(--ok); }
+  .step.failed { border-color: var(--err); color: var(--err); }
+
+  .logs {
+    font-family: var(--mono); font-size: 12px; color: #cbd5e1;
+    background: var(--bg); border: 1px solid var(--border); border-radius: 10px;
+    padding: 10px 12px; max-height: 170px; overflow: auto; white-space: pre-wrap;
+  }
+
+  .theater {
+    display: grid;
+    grid-template-columns: 280px 1fr;
+    gap: 18px;
+    align-items: start;
+  }
+  @media (max-width: 820px) { .theater { grid-template-columns: 1fr; } }
+  .phone-frame {
+    width: 100%; max-width: 280px; aspect-ratio: 9 / 16;
+    background: #000; border-radius: 22px; overflow: hidden;
+    border: 2px solid var(--border); box-shadow: 0 20px 50px rgba(0,0,0,0.5);
+  }
+  .phone-frame video, .phone-frame img {
+    width: 100%; height: 100%; object-fit: cover; display: block;
+  }
+
+  .metrics {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+    gap: 8px; margin-bottom: 14px;
+  }
+  .metric {
+    background: var(--panel-2); border: 1px solid var(--border);
+    border-radius: 10px; padding: 10px;
+  }
+  .metric .k { font-size: 11px; color: var(--muted); text-transform: uppercase; }
+  .metric .v { font-size: 16px; font-weight: 700; font-family: var(--mono); margin-top: 2px; }
+
+  .tabs { display: flex; gap: 6px; margin-bottom: 12px; flex-wrap: wrap; }
+  .tab {
+    padding: 7px 12px; border-radius: 8px; font-size: 12px; font-weight: 600;
+    background: var(--panel-2); border: 1px solid var(--border); color: var(--muted);
+    cursor: pointer;
+  }
+  .tab.active { color: var(--text); border-color: var(--accent); }
+  .tab-panel { display: none; }
+  .tab-panel.active { display: block; }
+
+  .qa-img {
+    width: 100%; border-radius: 10px; border: 1px solid var(--border); display: block;
+  }
+  .beat-card {
+    background: var(--bg); border: 1px solid var(--border); border-radius: 10px;
+    padding: 12px; margin-bottom: 10px;
+  }
+  .beat-card h4 { font-size: 13px; color: var(--accent); margin-bottom: 4px; }
+  .beat-card p { font-size: 13px; margin-bottom: 6px; }
+  .beat-card pre {
+    font-family: var(--mono); font-size: 11px; color: var(--muted);
+    white-space: pre-wrap; background: var(--panel); padding: 8px; border-radius: 8px;
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <span class="dot"></span>
+    <h1>Deep Creator Sprite</h1>
+    <span class="tag">Zero-Secret Fly Sprite</span>
+  </div>
+  <div class="conn-strip" id="connStrip"></div>
+  <button class="btn" id="btnCheckpoint" title="Snapshot full Sprite filesystem">Snapshot Checkpoint</button>
+</header>
+
+<div class="layout">
+  <aside>
+    <div>
+      <label for="personaSelect">Cast Persona</label>
+      <select id="personaSelect"></select>
+    </div>
+    <div>
+      <div class="card-head" style="margin-bottom:6px">
+        <span class="card-title">Episodes</span>
+        <button class="btn" style="padding:4px 8px;font-size:11px" id="btnRefresh">Refresh</button>
+      </div>
+      <div class="ep-list" id="episodeList"></div>
+    </div>
+    <div>
+      <div class="card-head" style="margin-bottom:6px">
+        <span class="card-title">Character Passport</span>
+      </div>
+      <div class="bible-box" id="passportPreview">Loading cast bible...</div>
+    </div>
+  </aside>
+
+  <main>
+    <section class="card">
+      <div class="card-head">
+        <span class="card-title">Autonomous 9:16 Episode Studio</span>
+        <span id="ghBadge" class="pill"></span>
+      </div>
+      <div class="row">
+        <input type="text" class="grow" id="topicInput" placeholder="Topic angle (e.g., Fly.io Sprites zero-secret connectors for AI agents)" />
+        <button class="btn primary" id="btnProduce">Produce Full Episode</button>
+        <button class="btn" id="btnPitch">Pitch + Flow Prompts</button>
+      </div>
+    </section>
+
+    <section class="card" id="jobCard" style="display:none">
+      <div class="card-head">
+        <span class="card-title" id="jobTitle">Active Pipeline</span>
+        <span class="pill" id="jobStatePill">idle</span>
+      </div>
+      <div class="steps" id="stepper">
+        <div class="step" data-step="researching">1. Exa + Pinecone</div>
+        <div class="step" data-step="scripting">2. 5-Beat Script</div>
+        <div class="step" data-step="producing_assets">3. Assets + B-Roll</div>
+        <div class="step" data-step="assembling">4. Deepgram + FFmpeg</div>
+        <div class="step" data-step="reviewing">5. Vision QA</div>
+        <div class="step" data-step="ready">6. Ready</div>
+      </div>
+      <div class="logs" id="jobLogs"></div>
+    </section>
+
+    <section class="card" id="episodeCard" style="display:none">
+      <div class="card-head">
+        <span class="card-title" id="epHeading">Episode Preview</span>
+        <div class="row">
+          <input type="file" id="clipUpload" accept="video/*" multiple style="display:none" />
+          <button class="btn" id="btnUploadClips">Upload Google Flow Clips</button>
+          <button class="btn" id="btnReassemble">Re-Assemble Master</button>
+        </div>
+      </div>
+
+      <div class="theater">
+        <div>
+          <div class="phone-frame" id="playerBox">
+            <video id="epVideo" controls playsinline></video>
+          </div>
+          <div style="margin-top:10px;display:flex;gap:8px;justify-content:center">
+            <button class="btn" id="btnShowVideo">Video</button>
+            <button class="btn" id="btnShowCover">9:16 Cover</button>
+          </div>
+        </div>
+
+        <div>
+          <div class="metrics" id="metricsRow"></div>
+
+          <div class="tabs">
+            <button class="tab active" data-tab="qa">QA Contact Sheet</button>
+            <button class="tab" data-tab="beats">Script &amp; Flow Prompts</button>
+            <button class="tab" data-tab="captions">Social Captions</button>
+            <button class="tab" data-tab="review">QA Review</button>
+          </div>
+
+          <div class="tab-panel active" id="tab-qa">
+            <img id="qaBeatsImg" class="qa-img" alt="QA Beats Contact Sheet" />
+          </div>
+          <div class="tab-panel" id="tab-beats"></div>
+          <div class="tab-panel" id="tab-captions">
+            <div class="logs" id="captionsBox"></div>
+          </div>
+          <div class="tab-panel" id="tab-review">
+            <div class="logs" id="reviewBox"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<script>
+let personas = [];
+let currentPersona = "sample-creator";
+let currentSlug = null;
+let currentJobId = null;
+let pollTimer = null;
+
+async function api(path, opts) {
+  const res = await fetch(path, opts);
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  return data;
+}
+
+async function loadHealth() {
+  const data = await api("/api/health");
+  const strip = document.getElementById("connStrip");
+  strip.innerHTML = "";
+  for (const t of data.connectors.optionalTargets) {
+    const label = t.provider === "custom_api" ? "buffer" : t.provider;
+    const el = document.createElement("span");
+    el.className = "pill" + (t.connected ? " on" : "");
+    el.innerHTML = `<span class="pdot"></span>${label}`;
+    strip.appendChild(el);
+  }
+  const gh = document.getElementById("ghBadge");
+  if (data.githubUser) {
+    gh.className = "pill on";
+    gh.innerHTML = `<span class="pdot"></span>@${data.githubUser}`;
+  } else {
+    gh.textContent = "GitHub disconnected";
+  }
+}
+
+async function loadCast() {
+  const data = await api("/api/cast");
+  personas = data.personas || [];
+  const sel = document.getElementById("personaSelect");
+  sel.innerHTML = "";
+  for (const p of personas) {
+    const opt = document.createElement("option");
+    opt.value = p.id;
+    opt.textContent = `${p.displayName} (${p.id})`;
+    sel.appendChild(opt);
+  }
+  if (personas.length > 0 && !personas.some((p) => p.id === currentPersona)) {
+    currentPersona = personas[0].id;
+  }
+  sel.value = currentPersona;
+  renderCastSidebar();
+}
+
+function renderCastSidebar() {
+  const p = personas.find((x) => x.id === currentPersona);
+  if (!p) return;
+  document.getElementById("passportPreview").textContent =
+    p.passportMd || "No passport.md found.";
+  const list = document.getElementById("episodeList");
+  list.innerHTML = "";
+  if (p.episodes.length === 0) {
+    list.innerHTML = '<div style="font-size:12px;color:var(--muted)">No episodes yet.</div>';
+    return;
+  }
+  for (const slug of p.episodes) {
+    const btn = document.createElement("button");
+    btn.className = "ep-item" + (slug === currentSlug ? " active" : "");
+    btn.textContent = slug;
+    btn.onclick = () => selectEpisode(slug);
+    list.appendChild(btn);
+  }
+  if (!currentSlug && p.episodes.length > 0) {
+    selectEpisode(p.episodes[0]);
+  }
+}
+
+async function selectEpisode(slug) {
+  currentSlug = slug;
+  renderCastSidebar();
+  const ep = await api(`/api/episodes/${encodeURIComponent(currentPersona)}/${encodeURIComponent(slug)}`);
+  document.getElementById("episodeCard").style.display = "block";
+  document.getElementById("epHeading").textContent = ep.script?.title || slug;
+
+  const base = `/api/media/${encodeURIComponent(currentPersona)}/${encodeURIComponent(slug)}`;
+  const video = document.getElementById("epVideo");
+  const playerBox = document.getElementById("playerBox");
+
+  window.__showMedia = (mode) => {
+    if (mode === "cover" && ep.hasCover) {
+      playerBox.innerHTML = `<img src="${base}/cover-9x16.jpg?t=${Date.now()}" alt="Cover" />`;
+    } else if (ep.hasFinalMp4) {
+      playerBox.innerHTML = `<video controls playsinline src="${base}/final.mp4?t=${Date.now()}"></video>`;
+    } else {
+      playerBox.innerHTML = `<div style="padding:24px;color:var(--muted);font-size:13px">No final.mp4 yet. Upload Google Flow clips or click Produce Full Episode.</div>`;
+    }
+  };
+  window.__showMedia(ep.hasFinalMp4 ? "video" : "cover");
+
+  const qaImg = document.getElementById("qaBeatsImg");
+  qaImg.src = ep.hasQaBeats ? `${base}/qa/qa-beats.png?t=${Date.now()}` : "";
+  qaImg.style.display = ep.hasQaBeats ? "block" : "none";
+
+  document.getElementById("captionsBox").textContent =
+    ep.captionsMd || "No CAPTIONS.md yet.";
+  document.getElementById("reviewBox").textContent =
+    ep.reviewMd || "No REVIEW.md yet.";
+
+  const beatsPanel = document.getElementById("tab-beats");
+  if (ep.script?.beats?.length) {
+    beatsPanel.innerHTML = ep.script.beats
+      .map(
+        (b) => `<div class="beat-card">
+          <h4>Beat ${b.beatNumber}: ${b.label} — ${b.scene}</h4>
+          <p>"${b.spokenLine}"</p>
+          <pre>${b.flowPrompt}</pre>
+        </div>`,
+      )
+      .join("");
+  } else {
+    beatsPanel.innerHTML = `<div class="logs">${ep.scriptMd || "No script yet."}</div>`;
+  }
+
+  const metrics = document.getElementById("metricsRow");
+  metrics.innerHTML = `
+    <div class="metric"><div class="k">Clips</div><div class="v">${ep.clips.length}</div></div>
+    <div class="metric"><div class="k">Framing</div><div class="v" style="font-size:12px">${ep.script?.framing || "-"}</div></div>
+    <div class="metric"><div class="k">Tone</div><div class="v" style="font-size:12px">${ep.script?.tone || "-"}</div></div>
+    <div class="metric"><div class="k">Master</div><div class="v">${ep.hasFinalMp4 ? "1080×1920" : "Pending"}</div></div>
+  `;
+}
+
+function renderJob(job) {
+  document.getElementById("jobCard").style.display = "block";
+  document.getElementById("jobTitle").textContent = `Job ${job.id} · ${job.episodeSlug}`;
+  const pill = document.getElementById("jobStatePill");
+  pill.textContent = job.state;
+  pill.className = "pill" + (job.state === "ready" ? " on" : "");
+
+  const order = ["researching", "scripting", "producing_assets", "assembling", "reviewing", "ready"];
+  const curIdx = order.indexOf(job.state);
+  document.querySelectorAll("#stepper .step").forEach((el) => {
+    const s = el.dataset.step;
+    const idx = order.indexOf(s);
+    el.className = "step";
+    if (job.state === "failed" && idx === Math.max(0, curIdx)) el.classList.add("failed");
+    else if (curIdx > idx || job.state === "ready") el.classList.add("done");
+    else if (curIdx === idx) el.classList.add("active");
+  });
+
+  document.getElementById("jobLogs").textContent = (job.logs || []).join("\n");
+
+  if (job.assemble?.audioCheck) {
+    const a = job.assemble.audioCheck;
+    const q = job.qa;
+    document.getElementById("metricsRow").innerHTML = `
+      <div class="metric"><div class="k">Duration</div><div class="v">${a.duration_sec}s</div></div>
+      <div class="metric"><div class="k">Loudness</div><div class="v">${a.integrated_lufs} LUFS</div></div>
+      <div class="metric"><div class="k">True Peak</div><div class="v">${a.true_peak_dbtp} dBTP</div></div>
+      <div class="metric"><div class="k">QA Verdict</div><div class="v" style="color:${q?.verdict === "PASS" ? "var(--ok)" : "var(--warn)"}">${q ? q.verdict : "..."}</div></div>
+    `;
+  }
+}
+
+async function pollJob(jobId) {
+  currentJobId = jobId;
+  clearInterval(pollTimer);
+  const tick = async () => {
+    try {
+      const job = await api(`/api/jobs/${encodeURIComponent(jobId)}`);
+      renderJob(job);
+      if (job.state === "ready" || job.state === "failed") {
+        clearInterval(pollTimer);
+        await loadCast();
+        if (job.episodeSlug && job.episodeSlug !== "pending") {
+          await selectEpisode(job.episodeSlug);
+        }
+      }
+    } catch {}
+  };
+  await tick();
+  pollTimer = setInterval(tick, 2000);
+}
+
+document.getElementById("personaSelect").onchange = (e) => {
+  currentPersona = e.target.value;
+  currentSlug = null;
+  renderCastSidebar();
+};
+
+document.getElementById("btnRefresh").onclick = () => {
+  loadHealth();
+  loadCast();
+};
+
+document.getElementById("btnCheckpoint").onclick = async () => {
+  const btn = document.getElementById("btnCheckpoint");
+  btn.disabled = true;
+  try {
+    const res = await api("/api/checkpoints", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ comment: "manual-ui" }),
+    });
+    btn.textContent = res.ok ? "Checkpointed!" : "Local mode";
+    setTimeout(() => (btn.textContent = "Snapshot Checkpoint"), 2200);
+  } finally {
+    btn.disabled = false;
+  }
+};
+
+document.getElementById("btnProduce").onclick = async () => {
+  const topicHint = document.getElementById("topicInput").value.trim();
+  const res = await api("/api/episodes/produce-demo", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ personaId: currentPersona, topicHint }),
+  });
+  pollJob(res.job.id);
+};
+
+document.getElementById("btnPitch").onclick = async () => {
+  const btn = document.getElementById("btnPitch");
+  btn.disabled = true;
+  btn.textContent = "Pitching...";
+  try {
+    const topicHint = document.getElementById("topicInput").value.trim();
+    const res = await api("/api/episodes/pitch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ personaId: currentPersona, topicHint }),
+    });
+    await loadCast();
+    await selectEpisode(res.script.slug);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Pitch + Flow Prompts";
+  }
+};
+
+document.getElementById("btnShowVideo").onclick = () => window.__showMedia?.("video");
+document.getElementById("btnShowCover").onclick = () => window.__showMedia?.("cover");
+
+document.getElementById("btnUploadClips").onclick = () => {
+  if (!currentSlug) return;
+  document.getElementById("clipUpload").click();
+};
+document.getElementById("clipUpload").onchange = async (e) => {
+  const files = e.target.files;
+  if (!files || files.length === 0 || !currentSlug) return;
+  const form = new FormData();
+  form.append("kind", "clips");
+  for (const f of files) form.append("files", f, f.name);
+  await api(
+    `/api/episodes/${encodeURIComponent(currentPersona)}/${encodeURIComponent(currentSlug)}/upload`,
+    { method: "POST", body: form },
+  );
+  await selectEpisode(currentSlug);
+};
+document.getElementById("btnReassemble").onclick = async () => {
+  if (!currentSlug) return;
+  const res = await api(
+    `/api/episodes/${encodeURIComponent(currentPersona)}/${encodeURIComponent(currentSlug)}/assemble`,
+    { method: "POST" },
+  );
+  pollJob(res.job.id);
+};
+
+document.querySelectorAll(".tab").forEach((t) => {
+  t.onclick = () => {
+    document.querySelectorAll(".tab").forEach((x) => x.classList.remove("active"));
+    document.querySelectorAll(".tab-panel").forEach((x) => x.classList.remove("active"));
+    t.classList.add("active");
+    document.getElementById(`tab-${t.dataset.tab}`).classList.add("active");
+  };
+});
+
+(async () => {
+  await loadHealth();
+  await loadCast();
+  const jobs = await api("/api/jobs");
+  if (jobs.jobs?.length) renderJob(jobs.jobs[0]);
+})();
+</script>
+</body>
+</html>

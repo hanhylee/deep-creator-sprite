@@ -1,0 +1,7 @@
+{
+  "persona_id": "sample-creator",
+  "deepgram_tts_voice": "aura-2-thalia-en",
+  "veo_voice_lock": "Warm, articulate Canadian-Pacific-Northwest female voice in her late 20s, unhurried ~150 wpm conversational cadence, dry close iPhone microphone acoustics with faint natural street/room air, zero studio polish, zero background music.",
+  "target_wpm": 152,
+  "max_words_per_8s_clip": 22
+}

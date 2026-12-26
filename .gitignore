@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.DS_Store
+*.log
+.env
+.env.*
+cast/*/episodes/*/final.mp4
+cast/*/episodes/*/clips/
+cast/*/episodes/*/broll/
+cast/*/episodes/*/qa/
+cast/*/episodes/*/work/
+!cast/sample-creator/**
