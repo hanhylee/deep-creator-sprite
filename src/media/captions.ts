@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { assertSafePublicUrl, isBlockedHostname } from "../security/urlGuard.ts";
 
 async function getChromium() {
   const pw = await import("playwright");
@@ -268,6 +269,9 @@ export async function captureWebBroll(params: {
   outPngPath: string;
   highlightQuery?: string;
 }): Promise<{ path: string; pageTitle: string }> {
+  // Deterministic SSRF guard: block sprite.internal, localhost, private/metadata IPs
+  const safeUrl = await assertSafePublicUrl(params.url);
+
   const browser = await (await getChromium()).launch({ headless: true });
   try {
     const context = await browser.newContext({
@@ -277,10 +281,27 @@ export async function captureWebBroll(params: {
         "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
     });
     const page = await context.newPage();
-    await page.goto(params.url, {
+    // Block any subresource or redirect targeting internal/private hosts
+    await page.route("**/*", async (route) => {
+      try {
+        const reqUrl = new URL(route.request().url());
+        if (
+          (reqUrl.protocol !== "https:" && reqUrl.protocol !== "http:") ||
+          isBlockedHostname(reqUrl.hostname)
+        ) {
+          return route.abort("blockedbyclient");
+        }
+        return route.continue();
+      } catch {
+        return route.abort("blockedbyclient");
+      }
+    });
+    await page.goto(safeUrl.toString(), {
       waitUntil: "domcontentloaded",
       timeout: 20_000,
     });
+    // Re-check final URL after any HTTP redirects
+    await assertSafePublicUrl(page.url());
     await page.waitForTimeout(1200);
     // Strip common site chrome/navbars/footers/cookie banners for documentary receipt clarity
     await page.addStyleTag({

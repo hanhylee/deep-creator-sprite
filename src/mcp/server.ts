@@ -1,29 +1,24 @@
-import path from "node:path";
+import {
+  authenticateOwner,
+  authenticateRequest,
+  type AuthContext,
+} from "../auth/tenants.ts";
 import { getConnectorSummary } from "../connectors/gateway.ts";
+import { getGitHubUser } from "../connectors/services.ts";
 import {
-  getGitHubUser,
-  queryEpisodeMemory,
-  searchExa,
-} from "../connectors/services.ts";
-import { captureWebBroll } from "../media/captions.ts";
+  getTenantJob,
+  runContractorTurn,
+} from "../contractor/engine.ts";
 import {
-  CAST_ROOT,
   fetchCityWeather,
   listPersonas,
   loadCastProfile,
   pickOutfitForWeather,
-  saveCastProfile,
-  type StructuredCastBible,
 } from "../pipeline/cast.ts";
-import {
-  createSpriteCheckpoint,
-  getJob,
-  saveEpisodeScript,
-  startRenderEpisodeJob,
-  syncCompletedEpisode,
-  type EpisodeScriptBundle,
-} from "../pipeline/studio.ts";
+import { createSpriteCheckpoint } from "../pipeline/studio.ts";
 import { createRoutine, listRoutines } from "../agent/routines.ts";
+import { runAutonomousHeartbeat } from "../agent/heartbeat.ts";
+import { openCustomerStore } from "../storage/customerStore.ts";
 
 interface JsonRpcRequest {
   jsonrpc?: string;
@@ -33,118 +28,63 @@ interface JsonRpcRequest {
 }
 
 /**
- * Pure Zero-LLM MCP Server running on the Fly.io Sprite (`POST /mcp`).
- * All LLM reasoning runs on the user's OWN Claude Code / Codex / Gemini CLI / Antigravity / T3 Code
- * subscription ($0 extra LLM API spend). The Sprite executes persistent storage, Playwright/Chromium,
- * FFmpeg -14.5 LUFS mastering, Sprite checkpoints, and zero-secret Sprites Connectors.
+ * Authenticated Multi-Tenant Streamable HTTP MCP Endpoint (`POST /mcp`).
+ *
+ * Security boundary:
+ * - Public (unauthenticated): ONLY `get_creator_profile` (Chloe Park's public Cast Bible,
+ *   live Vancouver weather, standard indie UGC rate card).
+ * - Authenticated Customer (`Authorization: Bearer <customer-token>` or session cookie):
+ *   Strictly scoped to THAT customer's isolated `CustomerStore` (`state.sqlite` + `cust:<id>`).
+ * - Authenticated Owner (`X-Owner-Token: <owner-token>`):
+ *   Studio status, checkpoints, routines, and autonomous heartbeat.
  */
 const MCP_TOOLS = [
   {
-    name: "get_studio_status",
+    name: "get_creator_profile",
     description:
-      "Inspect zero-secret Fly.io Sprites Connectors (Deepgram, Pinecone, Exa, GitHub, Box, Buffer), persisted Cast Personas, and scheduled routines.",
+      "Public read-only portfolio: inspect Chloe Park's Cast Bible, live Vancouver weather, today's weather-matched outfit, and standard indie UGC contractor rate card.",
     inputSchema: { type: "object", properties: {} },
   },
   {
-    name: "research_topic",
+    name: "list_my_threads",
     description:
-      "Search live local news/sources via the Exa Sprites Connector and query Pinecone semantic continuity memory so you never repeat topics or framings.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        personaId: { type: "string", description: "Persona ID (or 'cast-bibles' for city research)." },
-        query: { type: "string" },
-        numResults: { type: "number" },
-      },
-      required: ["personaId", "query"],
-    },
+      "[Requires Customer Auth] List discussion threads strictly inside your authenticated brand workspace.",
+    inputSchema: { type: "object", properties: {} },
   },
   {
-    name: "save_cast_profile",
+    name: "talk_to_chloe",
     description:
-      "Persist a structured Chloe-Park-depth Cast Bible authored by your agent (profile.json, passport.md, personality.md, voice-profile.json), render the visual Chromium profile-card.png, index it in Pinecone, and take a 1-second Sprite Checkpoint.",
+      "[Requires Customer Auth] Start or continue a threaded discussion with Chloe Park (negotiate quotes, refine talking points, push back on scripts, or trigger a 9:16 video render) inside your isolated customer context layer.",
     inputSchema: {
       type: "object",
       properties: {
-        profile: {
-          type: "object",
-          description:
-            "StructuredCastBible object with id, displayName, age, city, latitude, longitude, niche, archetype, creativeReference, cameraOptics, neverChangeIdentityLock, wardrobe (6 weather-matched outfits), belongings (8+ locked items), locations, storyArcs, continuityRules, bannedAiSlop, and voice.",
-        },
-      },
-      required: ["profile"],
-    },
-  },
-  {
-    name: "get_cast_profile",
-    description:
-      "Load a persona's complete Cast Bible (Identity Lock, Personality Bible, Belongings, Wardrobe, Anti-Slop rules, Voice Lock), live Open-Meteo city weather, today's weather-matched non-repeating outfit, and recent episodes. Use this before BOTH scripting episodes AND replying in-character to viewer comments.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        personaId: { type: "string" },
-        memoryQuery: {
+        threadId: {
           type: "string",
-          description: "Optional topic/comment text to also pull relevant past episodes from Pinecone.",
+          description: "Existing thread ID in your workspace (omit to create a new thread).",
         },
-      },
-      required: ["personaId"],
-    },
-  },
-  {
-    name: "save_episode_script",
-    description:
-      "Save an agent-authored 5-beat vlogger script, verbatim Google Flow Omni 1.2 Flash prompts, and hook-only social captions (script.json, SCRIPT.md, CAPTIONS.md) onto the Sprite's persistent disk.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        personaId: { type: "string" },
-        script: {
-          type: "object",
-          description:
-            "EpisodeScriptBundle with title, slug (optional), coverKicker, coverTitle, topic, framing, tone, outfit, brollUrl, brollCaption, beats (5 beats with beatNumber, label, scene, spokenLine, flowPrompt, emotionNote), captions ({tiktok, instagram, youtube, x}), and sources.",
-        },
-      },
-      required: ["personaId", "script"],
-    },
-  },
-  {
-    name: "capture_web_broll",
-    description:
-      "Capture a chrome-free 9:16 mobile documentary B-roll PNG of any public URL using headless Playwright/Chromium inside the Sprite (strips navbars/footers).",
-    inputSchema: {
-      type: "object",
-      properties: {
-        personaId: { type: "string" },
-        episodeSlug: { type: "string" },
-        url: { type: "string" },
-        filename: { type: "string", description: "Default: broll-01-receipt.png" },
-      },
-      required: ["personaId", "episodeSlug", "url"],
-    },
-  },
-  {
-    name: "render_episode",
-    description:
-      "Start a deterministic media render job on the Sprite (zero LLM calls): creates a Sprite Checkpoint, optionally synthesizes Deepgram Aura-2 beat clips + Playwright B-roll ('scratch-tts') OR assembles uploaded Google Flow clips ('uploaded-clips'), runs Deepgram Nova-3 word-level ASR, Chromium safe-zone captions + 9:16 cover, FFmpeg -14.5 LUFS mastering, audio-check, and qa-beats.png / qa-phone-360.png.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        personaId: { type: "string" },
-        episodeSlug: { type: "string" },
-        mode: {
+        threadTitle: {
           type: "string",
-          enum: ["scratch-tts", "uploaded-clips"],
-          description: "Use 'scratch-tts' to generate Deepgram Aura-2 beat clips automatically, or 'uploaded-clips' to assemble Google Flow clips already in clips/.",
+          description: "Title if creating a new thread.",
         },
+        topicKind: {
+          type: "string",
+          enum: ["collab", "negotiation", "creative", "social", "general"],
+        },
+        message: { type: "string" },
       },
-      required: ["personaId", "episodeSlug"],
+      required: ["message"],
     },
   },
   {
-    name: "get_job_status",
+    name: "get_my_context_layer",
     description:
-      "Check status, measured audio-check metrics (LUFS, true peak dBTP, silences), and rendered media paths/URLs (final.mp4, cover-9x16.jpg, qa-beats.png) for a render job.",
+      "[Requires Customer Auth] Inspect your isolated brand profile, extracted talking points, quotes, deliverables, and interaction audit log.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "get_my_render_job",
+    description:
+      "[Requires Customer Auth] Check status & measured LUFS/dBTP metrics for one of your isolated video render jobs.",
     inputSchema: {
       type: "object",
       properties: { jobId: { type: "string" } },
@@ -152,42 +92,38 @@ const MCP_TOOLS = [
     },
   },
   {
-    name: "sync_episode",
+    name: "owner_studio_status",
     description:
-      "After your agent visually inspects qa-beats.png & cover-9x16.jpg, save REVIEW.md, update LOG.md, upsert episode memory into Pinecone, commit LOG.md via GitHub connector (if githubRepo provided), and upload the finished bundle to Box (if connected).",
+      "[Requires Owner Auth] Inspect zero-secret Fly.io Sprites Connectors, personas, and scheduled routines.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "owner_create_checkpoint",
+    description: "[Requires Owner Auth] Create a 1-second Fly Sprite filesystem checkpoint.",
     inputSchema: {
       type: "object",
-      properties: {
-        personaId: { type: "string" },
-        episodeSlug: { type: "string" },
-        qaVerdict: { type: "string", description: "e.g. 'PASS (P0:0 P1:0 P2:0)'" },
-        qaSummary: { type: "string" },
-        githubRepo: { type: "string", description: "Optional 'owner/repo'" },
-      },
-      required: ["personaId", "episodeSlug", "qaVerdict"],
+      properties: { comment: { type: "string" } },
     },
   },
   {
-    name: "schedule_routine",
-    description:
-      "Register a recurring Fly Sprite routine (cron schedule) so weather + news checks stay organized without auto-publishing.",
+    name: "owner_run_heartbeat",
+    description: "[Requires Owner Auth] Run Chloe's organic Vancouver X heartbeat into the approval queue.",
+    inputSchema: {
+      type: "object",
+      properties: { topicQuery: { type: "string" } },
+    },
+  },
+  {
+    name: "owner_schedule_routine",
+    description: "[Requires Owner Auth] Register a recurring Sprite routine.",
     inputSchema: {
       type: "object",
       properties: {
-        personaId: { type: "string" },
         name: { type: "string" },
         schedule: { type: "string" },
         prompt: { type: "string" },
       },
-      required: ["personaId", "name", "schedule", "prompt"],
-    },
-  },
-  {
-    name: "create_checkpoint",
-    description: "Create a 1-second Fly Sprite filesystem checkpoint for safe rollback.",
-    inputSchema: {
-      type: "object",
-      properties: { comment: { type: "string" } },
+      required: ["name", "schedule", "prompt"],
     },
   },
 ];
@@ -195,9 +131,119 @@ const MCP_TOOLS = [
 async function callMcpTool(
   name: string,
   args: Record<string, unknown>,
+  auth: AuthContext | null,
+  isOwner: boolean,
 ): Promise<unknown> {
-  switch (name) {
-    case "get_studio_status": {
+  if (name === "get_creator_profile") {
+    const cast = await loadCastProfile("chloe-park");
+    const weather = cast.bible
+      ? await fetchCityWeather(
+          cast.bible.city,
+          cast.bible.latitude,
+          cast.bible.longitude,
+        ).catch(() => null)
+      : null;
+    return {
+      id: cast.id,
+      displayName: cast.displayName,
+      city: cast.bible?.city ?? "Vancouver, BC",
+      age: cast.bible?.age ?? 21,
+      niche: cast.bible?.niche,
+      weather,
+      recommendedOutfitToday: pickOutfitForWeather(cast, weather),
+      profileCardUrl: "/api/cast/chloe-park/file/profile-card.png",
+      rateCard: {
+        base45sOrganicUsd: 350,
+        paidUsage30dUsd: 150,
+        paidUsage90dUsd: 300,
+        rawFootageUsd: 100,
+        bundle3DiscountPct: 15,
+        revisionsIncluded: 1,
+        turnaroundHours: 48,
+      },
+      privacyModel:
+        "Deterministic per-customer SQLite + isolated Pinecone namespace (cust:<customerId>) + signed HttpOnly/Bearer auth",
+    };
+  }
+
+  // Customer-scoped tools
+  if (
+    name === "list_my_threads" ||
+    name === "talk_to_chloe" ||
+    name === "get_my_context_layer" ||
+    name === "get_my_render_job"
+  ) {
+    if (!auth) {
+      throw new Error(
+        "Unauthorized: pass Authorization: Bearer <customer-token> (sign up via POST /api/auth/register or POST /api/auth/login).",
+      );
+    }
+    const store = openCustomerStore(auth);
+
+    if (name === "list_my_threads") {
+      return {
+        customerId: store.customerId,
+        pineconeNamespace: store.pineconeNamespace,
+        threads: store.listThreads(),
+      };
+    }
+
+    if (name === "get_my_context_layer") {
+      return {
+        isolation: {
+          customerId: store.customerId,
+          sqliteFile: `tenants/${store.customerId}/state.sqlite`,
+          pineconeNamespace: store.pineconeNamespace,
+        },
+        brandProfile: store.getBrandProfile(),
+        talkingPoints: store.listTalkingPoints(40),
+        quotes: store.listQuotes(),
+        deliverables: store.listDeliverables(),
+        interactions: store.listInteractions(25),
+      };
+    }
+
+    if (name === "get_my_render_job") {
+      const job = getTenantJob(auth, String(args.jobId || ""));
+      if (!job) throw new Error("Render job not found in your workspace");
+      return {
+        ...job,
+        mediaUrls:
+          job.state === "ready"
+            ? {
+                video: `/api/tenant/media/${job.episodeSlug}/final.mp4`,
+                cover: `/api/tenant/media/${job.episodeSlug}/cover-9x16.jpg`,
+                qaBeats: `/api/tenant/media/${job.episodeSlug}/qa/qa-beats.png`,
+              }
+            : null,
+      };
+    }
+
+    if (name === "talk_to_chloe") {
+      const message = String(args.message || "").trim();
+      if (!message) throw new Error("message is required");
+      let threadId = args.threadId ? String(args.threadId) : "";
+      if (!threadId) {
+        const created = store.createThread({
+          title: String(args.threadTitle || message.slice(0, 48)),
+          topicKind:
+            (args.topicKind as "collab" | "negotiation" | "creative" | "social" | "general") ||
+            "collab",
+        });
+        threadId = created.id;
+      } else if (!store.getThread(threadId)) {
+        throw new Error("Thread not found in your authenticated workspace");
+      }
+      return runContractorTurn({ auth, threadId, userMessage: message });
+    }
+  }
+
+  // Owner-scoped tools
+  if (name.startsWith("owner_")) {
+    if (!isOwner) {
+      throw new Error("Forbidden: valid X-Owner-Token is required for owner studio tools.");
+    }
+    if (name === "owner_studio_status") {
       const [connectors, personas, routines, ghUser] = await Promise.all([
         getConnectorSummary(),
         listPersonas(),
@@ -206,155 +252,43 @@ async function callMcpTool(
       ]);
       return {
         zeroSecretsOnSprite: true,
-        zeroLlmApiSpendOnSprite: true,
         personas,
         githubUser: ghUser?.login ?? null,
         connectedConnectors: connectors.connected.map((c) => c.provider),
         routinesCount: routines.length,
       };
     }
-
-    case "research_topic": {
-      const personaId = String(args.personaId || "sample-creator");
-      const query = String(args.query || "");
-      const [exa, memory] = await Promise.all([
-        searchExa(query, Number(args.numResults || 5)),
-        queryEpisodeMemory(personaId, query, 5),
-      ]);
-      return { exa, continuityMemory: memory };
+    if (name === "owner_create_checkpoint") {
+      const ckpt = await createSpriteCheckpoint(String(args.comment || "mcp-checkpoint"));
+      return { ok: Boolean(ckpt), checkpoint: ckpt ?? null };
     }
-
-    case "save_cast_profile": {
-      const profileInput = args.profile as Omit<StructuredCastBible, "createdAt">;
-      const res = await saveCastProfile(profileInput);
-      return {
-        id: res.profile.id,
-        displayName: res.profile.displayName,
-        city: res.profile.bible?.city,
-        wardrobeCount: res.profile.bible?.wardrobe.length ?? 0,
-        belongingsCount: res.profile.bible?.belongings.length ?? 0,
-        profileCardUrl: `/api/cast/${res.profile.id}/file/profile-card.png`,
-        checkpointId: res.checkpointId,
-        pineconeSync: res.pineconeSync,
-      };
-    }
-
-    case "get_cast_profile": {
-      const personaId = String(args.personaId);
-      const cast = await loadCastProfile(personaId);
-      const weather = cast.bible
-        ? await fetchCityWeather(
-            cast.bible.city,
-            cast.bible.latitude,
-            cast.bible.longitude,
-          ).catch(() => null)
-        : null;
-      const memory = args.memoryQuery
-        ? await queryEpisodeMemory(personaId, String(args.memoryQuery), 5)
-        : null;
-      return {
-        id: cast.id,
-        displayName: cast.displayName,
-        weather,
-        recommendedOutfitToday: pickOutfitForWeather(cast, weather),
-        profileCardUrl: cast.hasProfileCard
-          ? `/api/cast/${cast.id}/file/profile-card.png`
-          : null,
-        bible: cast.bible,
-        recentLogRows: cast.recentLogRows,
-        recentEpisodes: cast.episodes.slice(0, 8),
-        memoryMatches: memory?.matches ?? [],
-      };
-    }
-
-    case "save_episode_script": {
-      const personaId = String(args.personaId);
-      const script = args.script as Omit<EpisodeScriptBundle, "slug"> & { slug?: string };
-      const saved = await saveEpisodeScript(personaId, script);
-      return {
-        personaId,
-        slug: saved.bundle.slug,
-        title: saved.bundle.title,
-        beatsCount: saved.bundle.beats.length,
-        epDir: saved.epDir,
-      };
-    }
-
-    case "capture_web_broll": {
-      const personaId = String(args.personaId);
-      const slug = String(args.episodeSlug);
-      const fname = String(args.filename || "broll-01-receipt.png");
-      const outPath = path.join(CAST_ROOT, personaId, "episodes", slug, "broll", fname);
-      const cap = await captureWebBroll({ url: String(args.url), outPngPath: outPath });
-      return {
-        ...cap,
-        mediaUrl: `/api/media/${personaId}/${slug}/broll/${fname}`,
-      };
-    }
-
-    case "render_episode": {
-      const job = startRenderEpisodeJob({
-        personaId: String(args.personaId),
-        episodeSlug: String(args.episodeSlug),
-        mode: args.mode === "uploaded-clips" ? "uploaded-clips" : "scratch-tts",
-      });
-      return { jobId: job.id, state: job.state, personaId: job.personaId, episodeSlug: job.episodeSlug };
-    }
-
-    case "get_job_status": {
-      const job = getJob(String(args.jobId));
-      if (!job) throw new Error(`Job not found: ${args.jobId}`);
-      return {
-        ...job,
-        mediaUrls:
-          job.state === "ready"
-            ? {
-                video: `/api/media/${job.personaId}/${job.episodeSlug}/final.mp4`,
-                cover: `/api/media/${job.personaId}/${job.episodeSlug}/cover-9x16.jpg`,
-                qaBeats: `/api/media/${job.personaId}/${job.episodeSlug}/qa/qa-beats.png`,
-                qaPhone: `/api/media/${job.personaId}/${job.episodeSlug}/qa/qa-phone-360.png`,
-              }
-            : null,
-      };
-    }
-
-    case "sync_episode": {
-      return syncCompletedEpisode({
-        personaId: String(args.personaId),
-        episodeSlug: String(args.episodeSlug),
-        qaVerdict: String(args.qaVerdict || "PASS"),
-        qaSummary: args.qaSummary ? String(args.qaSummary) : undefined,
-        githubRepo: args.githubRepo ? String(args.githubRepo) : undefined,
+    if (name === "owner_run_heartbeat") {
+      return runAutonomousHeartbeat({
+        personaId: "chloe-park",
+        topicQuery: args.topicQuery ? String(args.topicQuery) : undefined,
       });
     }
-
-    case "schedule_routine": {
+    if (name === "owner_schedule_routine") {
       return createRoutine({
-        personaId: String(args.personaId),
+        personaId: "chloe-park",
         name: String(args.name),
         schedule: String(args.schedule),
         prompt: String(args.prompt),
       });
     }
-
-    case "create_checkpoint": {
-      const ckpt = await createSpriteCheckpoint(String(args.comment || "mcp-checkpoint"));
-      return { ok: Boolean(ckpt), checkpoint: ckpt ?? null };
-    }
-
-    default:
-      throw new Error(`Unknown MCP tool: ${name}`);
   }
+
+  throw new Error(`Unknown MCP tool: ${name}`);
 }
 
 export async function handleMcpRequest(req: Request): Promise<Response> {
   if (req.method === "GET") {
     return new Response(
       JSON.stringify({
-        name: "deep-creator-sprite",
+        name: "chloe-park-contractor-sprite",
         protocol: "mcp-streamable-http",
         protocolVersion: "2025-03-26",
-        zeroLlmApiSpendOnSprite: true,
+        privacyModel: "deterministic-per-customer-sqlite-and-pinecone-namespace",
         tools: MCP_TOOLS.map((t) => t.name),
       }),
       { headers: { "Content-Type": "application/json" } },
@@ -385,7 +319,7 @@ export async function handleMcpRequest(req: Request): Promise<Response> {
         result: {
           protocolVersion: "2025-03-26",
           capabilities: { tools: {} },
-          serverInfo: { name: "deep-creator-sprite", version: "0.3.0" },
+          serverInfo: { name: "chloe-park-contractor-sprite", version: "1.0.0" },
         },
       }),
       { headers: { "Content-Type": "application/json" } },
@@ -393,10 +327,9 @@ export async function handleMcpRequest(req: Request): Promise<Response> {
   }
 
   if (body.method === "notifications/initialized" || body.method === "ping") {
-    return new Response(
-      JSON.stringify({ jsonrpc: "2.0", id, result: {} }),
-      { headers: { "Content-Type": "application/json" } },
-    );
+    return new Response(JSON.stringify({ jsonrpc: "2.0", id, result: {} }), {
+      headers: { "Content-Type": "application/json" },
+    });
   }
 
   if (body.method === "tools/list") {
@@ -409,8 +342,12 @@ export async function handleMcpRequest(req: Request): Promise<Response> {
   if (body.method === "tools/call") {
     const toolName = String(body.params?.name || "");
     const toolArgs = (body.params?.arguments as Record<string, unknown>) || {};
+    const [auth, isOwner] = await Promise.all([
+      authenticateRequest(req),
+      authenticateOwner(req),
+    ]);
     try {
-      const result = await callMcpTool(toolName, toolArgs);
+      const result = await callMcpTool(toolName, toolArgs, auth, isOwner);
       return new Response(
         JSON.stringify({
           jsonrpc: "2.0",

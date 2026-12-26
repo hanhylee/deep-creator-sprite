@@ -595,8 +595,8 @@ export async function assembleEpisode(
       const cname = typeof cspec === "string" ? cspec : cspec.file;
       const trimIn = typeof cspec === "string" ? undefined : cspec.trim_in;
       const trimOut = typeof cspec === "string" ? undefined : cspec.trim_out;
-      const prePad = typeof cspec === "string" ? 0.06 : (cspec.pre_pad ?? 0.06);
-      const postPad = typeof cspec === "string" ? 0.09 : (cspec.post_pad ?? 0.09);
+      const prePad = typeof cspec === "string" ? 0.05 : (cspec.pre_pad ?? 0.05);
+      const postPad = typeof cspec === "string" ? 0.05 : (cspec.post_pad ?? 0.05);
 
       const src = path.join(clipsDir, cname);
       const dur = await probeDuration(src);
@@ -906,13 +906,13 @@ export async function assembleEpisode(
       ]);
     }
 
-    // 2-pass broadcast loudnorm (-14.5 LUFS, TP <= -1.2 dBTP)
+    // 2-pass broadcast loudnorm (-14.5 LUFS, TP <= -1.8 dBTP headroom so AAC stays <= -1.0 dBTP)
     const pass1 = await runProc("ffmpeg", [
       "-y",
       "-i",
       audioPreNorm,
       "-af",
-      "loudnorm=I=-14.5:TP=-1.2:LRA=9:print_format=json",
+      "loudnorm=I=-14.5:TP=-1.8:LRA=9:print_format=json",
       "-f",
       "null",
       "-",
@@ -922,7 +922,7 @@ export async function assembleEpisode(
       throw new Error("Failed to parse ffmpeg loudnorm pass 1 stats");
     }
     const stats = JSON.parse(statsMatch[0]) as Record<string, string>;
-    const af = `loudnorm=I=-14.5:TP=-1.2:LRA=9:linear=true:measured_I=${stats.input_i}:measured_TP=${stats.input_tp}:measured_LRA=${stats.input_lra}:measured_thresh=${stats.input_thresh}:offset=${stats.target_offset}`;
+    const af = `loudnorm=I=-14.5:TP=-1.8:LRA=9:linear=true:measured_I=${stats.input_i}:measured_TP=${stats.input_tp}:measured_LRA=${stats.input_lra}:measured_thresh=${stats.input_thresh}:offset=${stats.target_offset}`;
 
     const finalMp4 = path.join(epDir, "final.mp4");
     await execOrThrow("ffmpeg", [
