@@ -668,6 +668,7 @@ Requirements:
       wardrobe: bible.wardrobe,
       belongings: bible.belongings,
       locations: bible.locations,
+      continuityRules: bible.continuityRules,
     },
     path.join(castDir, "profile-card.png"),
   );
@@ -723,6 +724,7 @@ export async function regenerateProfileCard(personaId: string): Promise<string> 
       wardrobe: cast.bible.wardrobe,
       belongings: cast.bible.belongings,
       locations: cast.bible.locations,
+      continuityRules: cast.bible.continuityRules,
       avatarPath: cast.avatarPath,
     },
     outPath,

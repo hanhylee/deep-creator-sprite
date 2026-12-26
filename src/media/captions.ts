@@ -438,6 +438,7 @@ export interface ProfileCardInput {
   wardrobe: Array<{ weatherTag: string; name: string; garments: string }>;
   belongings: Array<{ category: string; spec: string }>;
   locations: string[];
+  continuityRules?: string[];
   avatarPath?: string;
 }
 
@@ -491,8 +492,13 @@ export async function renderProfileCard(
     .join("");
 
   const locsHtml = profile.locations
-    .slice(0, 6)
+    .slice(0, 7)
     .map((l) => `<span class="loc-pill">${escapeHtml(l)}</span>`)
+    .join("");
+
+  const rulesHtml = (profile.continuityRules ?? [])
+    .slice(0, 4)
+    .map((r) => `<li>${escapeHtml(r.length > 105 ? r.slice(0, 105).replace(/\s+\S*$/, "") + "…" : r)}</li>`)
     .join("");
 
   const browser = await (await getChromium()).launch({ headless: true });
@@ -581,6 +587,9 @@ export async function renderProfileCard(
     font-size: 11.5px; padding: 4px 10px; border-radius: 999px;
     background: #0e131d; border: 1px solid #263248; color: #cbd5e1;
   }
+  .rules-list { list-style: none; display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: #cbd5e1; }
+  .rules-list li { padding-left: 14px; position: relative; line-height: 1.35; }
+  .rules-list li::before { content: "•"; position: absolute; left: 0; color: #34d399; font-weight: 800; }
 </style></head>
 <body>
   <div class="top">
@@ -588,7 +597,7 @@ export async function renderProfileCard(
       ${avatarHtml}
       <div>
         <div class="name">${escapeHtml(profile.displayName)}</div>
-        <div class="sub">${escapeHtml(profile.archetype.slice(0, 118))}</div>
+        <div class="sub">${escapeHtml(profile.archetype.length > 112 ? profile.archetype.slice(0, 112).replace(/\s+\S*$/, "") + "…" : profile.archetype)}</div>
         <div class="meta-pills">
           <span class="pill gold">CAST ID: ${escapeHtml(profile.id)}</span>
           <span class="pill">AGE ${profile.age}</span>
@@ -620,10 +629,11 @@ export async function renderProfileCard(
     </div>
 
     <div class="col">
-      <div class="box" style="flex:1">
+      <div class="box">
         <div class="box-title">Weather-Matched Rotating Wardrobe (${profile.wardrobe.length} Outfits)</div>
         <div class="w-grid">${wardrobeHtml}</div>
       </div>
+      ${rulesHtml ? `<div class="box" style="flex:1"><div class="box-title">Continuity &amp; Anti-Slop Guardrails</div><ul class="rules-list">${rulesHtml}</ul></div>` : ""}
       <div class="box">
         <div class="box-title">Recurring Locations</div>
         <div class="locs">${locsHtml}</div>
