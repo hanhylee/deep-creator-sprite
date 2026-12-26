@@ -21,6 +21,23 @@ import {
   startAssembleUploadedJob,
   startDemoProductionJob,
 } from "../pipeline/studio.ts";
+import {
+  createThread,
+  getThread,
+  listThreads,
+  runAgentTurn,
+} from "../agent/brain.ts";
+import {
+  createRoutine,
+  deleteRoutine,
+  listRoutines,
+  toggleRoutine,
+} from "../agent/routines.ts";
+import {
+  detectEngines,
+  saveEngineSettings,
+  type EngineId,
+} from "../connectors/llm.ts";
 
 const PORT = Number.parseInt(process.env.PORT || "8080", 10);
 const PUBLIC_DIR = path.resolve(process.cwd(), "public");
@@ -152,6 +169,7 @@ const server = Bun.serve({
 
       if (pathname === "/api/health" && req.method === "GET") {
         const connectors = await getConnectorSummary();
+        const engines = await detectEngines();
         const ghUser = await getGitHubUser().catch(() => null);
         const buffer = await checkBufferConnector().catch(() => ({
           connected: false,
@@ -161,13 +179,97 @@ const server = Bun.serve({
           status: "ok",
           service: "deep-creator-sprite",
           zeroSecretsOnSprite: true,
-          llmBackend: process.env.CREATOR_LLM_BACKEND || "openrouter-connector",
-          llmModel: process.env.CREATOR_LLM_MODEL || "openai/gpt-4.1-mini",
+          activeEngine: engines.active.engine,
+          llmModel: engines.active.openrouterModel,
+          engines: engines.engines,
           connectors,
           githubUser: ghUser?.login ?? null,
           buffer,
           timestamp: new Date().toISOString(),
         });
+      }
+
+      if (pathname === "/api/engines" && req.method === "GET") {
+        return json(await detectEngines());
+      }
+      if (pathname === "/api/engines" && req.method === "POST") {
+        const body = (await req.json()) as {
+          engine?: EngineId;
+          openrouterModel?: string;
+        };
+        const valid: EngineId[] = ["openrouter", "claude", "codex", "gemini"];
+        if (body.engine && !valid.includes(body.engine)) {
+          return json({ error: `Unsupported engine: ${body.engine}` }, 400);
+        }
+        const saved = await saveEngineSettings({
+          engine: body.engine,
+          openrouterModel: body.openrouterModel,
+        });
+        return json({ ok: true, active: saved });
+      }
+
+      // --- CONVERSATIONAL AGENT CHAT THREADS & ROUTINES (MADISON-STYLE) ---
+      if (pathname === "/api/chat/threads" && req.method === "GET") {
+        return json({ threads: await listThreads() });
+      }
+      if (pathname === "/api/chat/threads" && req.method === "POST") {
+        const body = (await req.json().catch(() => ({}))) as { personaId?: string };
+        const thread = await createThread(
+          body.personaId ? safeSegment(body.personaId) : "sample-creator",
+        );
+        return json({ ok: true, thread }, 201);
+      }
+      const thrMatch = pathname.match(/^\/api\/chat\/threads\/([^/]+)$/);
+      if (thrMatch && req.method === "GET") {
+        const thread = await getThread(safeSegment(thrMatch[1]));
+        if (!thread) return json({ error: "Thread not found" }, 404);
+        return json({ thread });
+      }
+      if (pathname === "/api/chat/message" && req.method === "POST") {
+        const body = (await req.json()) as {
+          threadId?: string;
+          message?: string;
+          personaId?: string;
+        };
+        if (!body.message?.trim()) {
+          return json({ error: "message is required" }, 400);
+        }
+        const out = await runAgentTurn({
+          threadId: body.threadId ? safeSegment(body.threadId) : `thr_${Date.now().toString(36)}`,
+          userMessage: body.message.trim(),
+          activePersonaId: body.personaId ? safeSegment(body.personaId) : undefined,
+        });
+        return json({ ok: true, ...out });
+      }
+
+      if (pathname === "/api/routines" && req.method === "GET") {
+        return json({ routines: await listRoutines() });
+      }
+      if (pathname === "/api/routines" && req.method === "POST") {
+        const body = (await req.json()) as {
+          personaId?: string;
+          name?: string;
+          schedule?: string;
+          prompt?: string;
+        };
+        const r = await createRoutine({
+          personaId: safeSegment(body.personaId || "sample-creator"),
+          name: body.name?.trim() || "Daily Weather + 3 Pitches",
+          schedule: body.schedule?.trim() || "0 15 * * *",
+          prompt: body.prompt?.trim() || "Check live weather + local news and pitch 3 ideas",
+        });
+        return json({ ok: true, routine: r }, 201);
+      }
+      const rtnMatch = pathname.match(/^\/api\/routines\/([^/]+)$/);
+      if (rtnMatch && req.method === "PATCH") {
+        const body = (await req.json()) as { enabled?: boolean };
+        const updated = await toggleRoutine(safeSegment(rtnMatch[1]), Boolean(body.enabled));
+        if (!updated) return json({ error: "Routine not found" }, 404);
+        return json({ ok: true, routine: updated });
+      }
+      if (rtnMatch && req.method === "DELETE") {
+        const ok = await deleteRoutine(safeSegment(rtnMatch[1]));
+        return json({ ok });
       }
 
       // --- STEP 1: CAST PROFILE BUILDER & MANAGEMENT ---

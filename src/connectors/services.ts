@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { findConnector, gatewayFetch } from "./gateway.ts";
+import { unifiedChat, type UnifiedChatMessage } from "./llm.ts";
 
 export interface WordTimestamp {
   text: string;
@@ -60,85 +61,17 @@ export async function searchExa(
 }
 
 /**
- * OpenRouter Connector — LLM scripting, Cast Profile authoring, in-character replies, and Vision QA.
- * Also supports zero-API-cost subscription CLIs preinstalled on Fly Sprites (`claude`, `codex`, `gemini`)
- * when CREATOR_LLM_BACKEND=cli is set (for text prompts; vision calls still route through OpenRouter).
+ * Unified LLM Chat — routes through the user's selected engine (Claude Code, Codex, Gemini CLI,
+ * or OpenRouter Connector) seamlessly.
  */
 export async function openRouterChat(params: {
   model?: string;
-  messages: Array<{
-    role: "system" | "user" | "assistant";
-    content:
-      | string
-      | Array<
-          | { type: "text"; text: string }
-          | { type: "image_url"; image_url: { url: string } }
-        >;
-  }>;
+  messages: UnifiedChatMessage[];
   temperature?: number;
   maxTokens?: number;
   responseFormatJson?: boolean;
 }): Promise<{ text: string; model: string; usage?: Record<string, unknown> }> {
-  const hasImages = params.messages.some((m) => Array.isArray(m.content));
-  if (process.env.CREATOR_LLM_BACKEND === "cli" && !hasImages) {
-    const cliBin = process.env.CREATOR_CLI_BIN || "gemini";
-    const promptText = params.messages
-      .map((m) => `[${m.role.toUpperCase()}]\n${typeof m.content === "string" ? m.content : ""}`)
-      .join("\n\n");
-    const cliArgs =
-      cliBin === "claude"
-        ? ["-p", promptText]
-        : cliBin === "codex"
-          ? ["exec", promptText]
-          : ["-p", promptText];
-    const proc = Bun.spawn([cliBin, ...cliArgs], {
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    const out = await new Response(proc.stdout).text();
-    const code = await proc.exited;
-    if (code === 0 && out.trim()) {
-      return { text: out.trim(), model: `sprite-cli:${cliBin}` };
-    }
-  }
-
-  const model =
-    params.model ||
-    process.env.CREATOR_LLM_MODEL ||
-    "openai/gpt-4.1-mini";
-
-  const body: Record<string, unknown> = {
-    model,
-    messages: params.messages,
-    temperature: params.temperature ?? 0.6,
-    max_tokens: params.maxTokens ?? 2200,
-  };
-  if (params.responseFormatJson) {
-    body.response_format = { type: "json_object" };
-  }
-
-  const res = await gatewayFetch("openrouter", "/v1/chat/completions", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "HTTP-Referer": "https://fly.io/hackmas/",
-      "X-Title": "deep-creator-sprite",
-    },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(60_000),
-  });
-  if (!res.ok) {
-    throw new Error(
-      `OpenRouter connector error (${res.status}): ${await res.text()}`,
-    );
-  }
-  const json = (await res.json()) as {
-    model?: string;
-    usage?: Record<string, unknown>;
-    choices?: Array<{ message?: { content?: string } }>;
-  };
-  const text = json.choices?.[0]?.message?.content ?? "";
-  return { text, model: json.model ?? model, usage: json.usage };
+  return unifiedChat(params);
 }
 
 /**

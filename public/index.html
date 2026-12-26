@@ -3,162 +3,145 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Deep Creator Sprite — Fly.io Hack-mas</title>
+<title>Deep Creator Sprite</title>
 <style>
   :root {
     --bg: #0b0e14;
-    --panel: #121722;
-    --panel-2: #181f2e;
-    --border: #252f44;
+    --panel: #111622;
+    --panel-2: #171e2e;
+    --border: #232e44;
     --text: #eef2ff;
     --muted: #94a3b8;
     --accent: #ffe14d;
     --ok: #34d399;
-    --warn: #f59e0b;
-    --err: #fb7185;
     --blue: #38bdf8;
+    --err: #fb7185;
     --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  body { background: var(--bg); color: var(--text); font-family: var(--sans); min-height: 100vh; line-height: 1.45; }
+  body { background: var(--bg); color: var(--text); font-family: var(--sans); height: 100vh; overflow: hidden; display: flex; flex-direction: column; }
+
   header {
-    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-    gap: 12px; padding: 12px 22px; border-bottom: 1px solid var(--border);
-    background: rgba(18, 23, 34, 0.92); position: sticky; top: 0; z-index: 20; backdrop-filter: blur(10px);
+    height: 54px; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between;
+    gap: 12px; padding: 0 18px; border-bottom: 1px solid var(--border); background: var(--panel);
   }
-  .brand { display: flex; align-items: center; gap: 10px; }
-  .dot { width: 10px; height: 10px; border-radius: 999px; background: var(--ok); box-shadow: 0 0 12px var(--ok); }
-  .brand h1 { font-size: 16px; font-weight: 700; letter-spacing: -0.02em; }
-  .tag {
-    font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em;
-    padding: 3px 8px; border-radius: 999px; background: rgba(255, 225, 77, 0.14);
-    color: var(--accent); border: 1px solid rgba(255, 225, 77, 0.3);
+  .brand { display: flex; align-items: center; gap: 9px; }
+  .dot { width: 9px; height: 9px; border-radius: 999px; background: var(--ok); box-shadow: 0 0 10px var(--ok); }
+  .brand h1 { font-size: 15px; font-weight: 700; letter-spacing: -0.02em; }
+  .hdr-right { display: flex; align-items: center; gap: 8px; }
+  select, input[type="text"], textarea {
+    background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
+    border-radius: 9px; padding: 7px 10px; font-size: 13px; font-family: inherit; outline: none;
   }
-  .conn-strip { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-  .pill {
-    font-size: 11px; font-family: var(--mono); padding: 4px 9px; border-radius: 999px;
-    border: 1px solid var(--border); background: var(--panel-2); color: var(--muted);
-    display: inline-flex; align-items: center; gap: 6px;
-  }
-  .pill.on { color: var(--ok); border-color: rgba(52, 211, 153, 0.35); background: rgba(52, 211, 153, 0.08); }
-  .pill.blue { color: var(--blue); border-color: rgba(56, 189, 248, 0.35); background: rgba(56, 189, 248, 0.08); }
-  .pill .pdot { width: 6px; height: 6px; border-radius: 999px; background: currentColor; }
-
-  .layout { display: grid; grid-template-columns: 280px 1fr; min-height: calc(100vh - 57px); }
-  @media (max-width: 920px) { .layout { grid-template-columns: 1fr; } }
-  aside {
-    border-right: 1px solid var(--border); background: var(--panel); padding: 16px;
-    display: flex; flex-direction: column; gap: 16px;
-  }
-  main { padding: 18px 24px; display: flex; flex-direction: column; gap: 16px; max-width: 1260px; }
-
-  .stage-nav { display: flex; gap: 8px; flex-wrap: wrap; }
-  .stage-btn {
-    padding: 9px 16px; border-radius: 10px; font-size: 13px; font-weight: 700;
-    background: var(--panel); border: 1px solid var(--border); color: var(--muted); cursor: pointer;
-  }
-  .stage-btn.active { border-color: var(--accent); color: var(--accent); background: rgba(255, 225, 77, 0.08); }
-  .stage-view { display: none; flex-direction: column; gap: 16px; }
-  .stage-view.active { display: flex; }
-
-  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 16px; }
-  .card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
-  .card-title { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
-  label { font-size: 12px; color: var(--muted); display: block; margin-bottom: 5px; }
-  select, input[type="text"], input[type="number"], textarea {
-    width: 100%; background: var(--panel-2); color: var(--text);
-    border: 1px solid var(--border); border-radius: 10px; padding: 9px 12px;
-    font-size: 13.5px; font-family: inherit; outline: none;
-  }
-  textarea { resize: vertical; min-height: 68px; }
   select:focus, input:focus, textarea:focus { border-color: var(--blue); }
   .btn {
     border: 1px solid var(--border); background: var(--panel-2); color: var(--text);
-    padding: 8px 14px; border-radius: 10px; font-size: 13px; font-weight: 600;
-    cursor: pointer; white-space: nowrap;
+    padding: 7px 12px; border-radius: 9px; font-size: 12.5px; font-weight: 600; cursor: pointer; white-space: nowrap;
   }
   .btn:hover { border-color: var(--blue); }
   .btn.primary { background: var(--accent); color: #0b0e14; border-color: var(--accent); font-weight: 700; }
-  .btn:disabled { opacity: 0.5; cursor: not-allowed; }
-  .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
-  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-  .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
-  @media (max-width: 780px) { .grid-2, .grid-3 { grid-template-columns: 1fr; } }
-  .grow { flex: 1; min-width: 210px; }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
 
-  .ep-list { display: flex; flex-direction: column; gap: 6px; max-height: 320px; overflow: auto; }
-  .ep-item {
-    text-align: left; width: 100%; padding: 8px 10px; border-radius: 10px;
-    background: var(--panel-2); border: 1px solid transparent; color: var(--text);
-    font-size: 12px; font-family: var(--mono); cursor: pointer;
+  .shell { flex: 1; min-height: 0; display: grid; grid-template-columns: 248px 1fr; }
+  @media (max-width: 840px) { .shell { grid-template-columns: 1fr; } aside { display: none; } }
+
+  aside {
+    border-right: 1px solid var(--border); background: var(--panel);
+    padding: 12px; display: flex; flex-direction: column; gap: 14px; overflow: auto;
   }
-  .ep-item:hover, .ep-item.active { border-color: var(--accent); }
-
-  .profile-card-img { width: 100%; border-radius: 12px; border: 1px solid var(--border); display: block; }
-  .wardrobe-card {
-    background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px;
+  .nav { display: flex; flex-direction: column; gap: 4px; }
+  .nav-btn {
+    display: flex; align-items: center; justify-content: space-between;
+    width: 100%; text-align: left; padding: 8px 11px; border-radius: 9px;
+    background: transparent; border: 1px solid transparent; color: var(--muted);
+    font-size: 13px; font-weight: 600; cursor: pointer;
   }
-  .wardrobe-card.today { border-color: var(--ok); background: rgba(52, 211, 153, 0.06); }
-  .wardrobe-card .wt { font-size: 10px; font-weight: 700; color: var(--blue); text-transform: uppercase; }
-  .wardrobe-card .wn { font-size: 13px; font-weight: 700; margin-top: 2px; }
-  .wardrobe-card .wg { font-size: 12px; color: var(--muted); margin-top: 4px; }
+  .nav-btn:hover { background: var(--panel-2); color: var(--text); }
+  .nav-btn.active { background: rgba(255, 225, 77, 0.1); border-color: rgba(255, 225, 77, 0.3); color: var(--accent); }
+  .sec-lbl { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); padding: 0 4px; margin-bottom: 4px; }
+  .thread-list { display: flex; flex-direction: column; gap: 4px; flex: 1; overflow: auto; }
+  .thr-btn {
+    text-align: left; width: 100%; padding: 7px 9px; border-radius: 8px;
+    background: transparent; border: 1px solid transparent; color: var(--muted);
+    font-size: 12px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .thr-btn:hover, .thr-btn.active { background: var(--panel-2); color: var(--text); border-color: var(--border); }
 
+  .workspace { position: relative; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+  .view { display: none; flex: 1; min-height: 0; overflow: auto; }
+  .view.active { display: flex; flex-direction: column; }
+
+  /* CHAT VIEW */
+  .chat-scroll {
+    flex: 1; overflow: auto; padding: 22px 24px 16px;
+    display: flex; flex-direction: column; gap: 16px; max-width: 960px; width: 100%; margin: 0 auto;
+  }
+  .empty-hero {
+    margin: auto 0; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 16px; padding: 24px;
+  }
+  .empty-hero h2 { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; max-width: 720px; }
+  .chip {
+    padding: 9px 14px; border-radius: 999px; background: var(--panel); border: 1px solid var(--border);
+    color: var(--text); font-size: 13px; cursor: pointer;
+  }
+  .chip:hover { border-color: var(--accent); color: var(--accent); }
+
+  .bubble-row { display: flex; flex-direction: column; gap: 8px; }
+  .bubble-row.user { align-items: flex-end; }
+  .bubble-row.assistant { align-items: flex-start; }
+  .bubble {
+    max-width: 82%; padding: 11px 15px; border-radius: 14px; font-size: 14px; line-height: 1.5; white-space: pre-wrap;
+  }
+  .bubble-row.user .bubble { background: #1e293b; border: 1px solid #334155; }
+  .bubble-row.assistant .bubble { background: var(--panel); border: 1px solid var(--border); }
+  .traces { display: flex; flex-wrap: wrap; gap: 6px; }
+  .trace-pill {
+    font-size: 11px; font-family: var(--mono); color: var(--ok);
+    background: rgba(52, 211, 153, 0.08); border: 1px solid rgba(52, 211, 153, 0.25);
+    padding: 3px 8px; border-radius: 999px;
+  }
+
+  .inline-card {
+    width: 100%; max-width: 820px; background: var(--panel); border: 1px solid var(--border);
+    border-radius: 14px; padding: 14px; display: flex; flex-direction: column; gap: 10px;
+  }
+  .inline-card img.card-img { width: 100%; border-radius: 10px; border: 1px solid var(--border); display: block; }
+  .pitch-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 10px; }
+  .pitch-box {
+    background: var(--bg); border: 1px solid var(--border); border-radius: 11px; padding: 12px;
+    display: flex; flex-direction: column; gap: 6px;
+  }
+  .pitch-box h4 { font-size: 13.5px; color: var(--accent); }
+  .pitch-box p { font-size: 12.5px; color: #cbd5e1; }
+  .job-theater { display: grid; grid-template-columns: 220px 1fr; gap: 14px; align-items: start; }
+  @media (max-width: 680px) { .job-theater { grid-template-columns: 1fr; } }
+  .phone-mini { width: 100%; aspect-ratio: 9 / 16; background: #000; border-radius: 16px; overflow: hidden; border: 1.5px solid var(--border); }
+  .phone-mini video, .phone-mini img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .logs-mini { font-family: var(--mono); font-size: 11.5px; color: var(--muted); background: var(--bg); padding: 9px; border-radius: 9px; max-height: 150px; overflow: auto; white-space: pre-wrap; }
+
+  .composer-wrap {
+    flex-shrink: 0; border-top: 1px solid var(--border); background: var(--panel); padding: 12px 20px;
+  }
+  .composer {
+    max-width: 960px; margin: 0 auto; display: flex; gap: 8px; align-items: center;
+  }
+  .composer input { flex: 1; padding: 11px 14px; font-size: 14px; }
+
+  /* SECONDARY VIEWS */
+  .page-pad { padding: 20px 26px; max-width: 1120px; width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 16px; }
+  .card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
+  .card-title { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+  .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 10px; }
+  .w-card { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
+  .w-card.today { border-color: var(--ok); background: rgba(52, 211, 153, 0.06); }
   table.inv { width: 100%; border-collapse: collapse; font-size: 12.5px; }
-  table.inv th, table.inv td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
-  table.inv th { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; }
-
-  .chat-feed {
-    background: var(--bg); border: 1px solid var(--border); border-radius: 10px;
-    padding: 12px; min-height: 140px; max-height: 280px; overflow: auto;
-    display: flex; flex-direction: column; gap: 10px; margin-bottom: 10px;
-  }
-  .msg { padding: 9px 12px; border-radius: 10px; font-size: 13px; max-width: 88%; }
-  .msg.user { align-self: flex-end; background: #1e293b; border: 1px solid #334155; }
-  .msg.bot { align-self: flex-start; background: rgba(255, 225, 77, 0.08); border: 1px solid rgba(255, 225, 77, 0.25); }
-  .msg .m-meta { font-size: 10.5px; color: var(--muted); margin-bottom: 3px; font-family: var(--mono); }
-
-  .steps { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; margin-bottom: 12px; }
-  @media (max-width: 760px) { .steps { grid-template-columns: repeat(3, 1fr); } }
-  .step {
-    padding: 8px 10px; border-radius: 10px; background: var(--panel-2); border: 1px solid var(--border);
-    font-size: 11px; font-weight: 700; text-align: center; color: var(--muted); text-transform: uppercase;
-  }
-  .step.active { border-color: var(--accent); color: var(--accent); }
-  .step.done { border-color: rgba(52, 211, 153, 0.45); color: var(--ok); }
-  .step.failed { border-color: var(--err); color: var(--err); }
-
-  .logs {
-    font-family: var(--mono); font-size: 12px; color: #cbd5e1;
-    background: var(--bg); border: 1px solid var(--border); border-radius: 10px;
-    padding: 10px 12px; max-height: 180px; overflow: auto; white-space: pre-wrap;
-  }
-
-  .theater { display: grid; grid-template-columns: 270px 1fr; gap: 18px; align-items: start; }
-  @media (max-width: 820px) { .theater { grid-template-columns: 1fr; } }
-  .phone-frame {
-    width: 100%; max-width: 270px; aspect-ratio: 9 / 16; background: #000;
-    border-radius: 22px; overflow: hidden; border: 2px solid var(--border);
-  }
-  .phone-frame video, .phone-frame img { width: 100%; height: 100%; object-fit: cover; display: block; }
-  .metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(115px, 1fr)); gap: 8px; margin-bottom: 12px; }
-  .metric { background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px; padding: 9px; }
-  .metric .k { font-size: 10.5px; color: var(--muted); text-transform: uppercase; }
-  .metric .v { font-size: 15px; font-weight: 700; font-family: var(--mono); margin-top: 2px; }
-
-  .tabs { display: flex; gap: 6px; margin-bottom: 10px; flex-wrap: wrap; }
-  .tab {
-    padding: 6px 11px; border-radius: 8px; font-size: 12px; font-weight: 600;
-    background: var(--panel-2); border: 1px solid var(--border); color: var(--muted); cursor: pointer;
-  }
-  .tab.active { color: var(--text); border-color: var(--accent); }
-  .tab-panel { display: none; }
-  .tab-panel.active { display: block; }
-  .qa-img { width: 100%; border-radius: 10px; border: 1px solid var(--border); display: block; }
-  .beat-card { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 11px; margin-bottom: 9px; }
-  .beat-card h4 { font-size: 12.5px; color: var(--accent); margin-bottom: 4px; }
-  .beat-card p { font-size: 13px; margin-bottom: 6px; }
-  .beat-card pre { font-family: var(--mono); font-size: 11px; color: var(--muted); white-space: pre-wrap; background: var(--panel); padding: 8px; border-radius: 8px; }
+  table.inv th, table.inv td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+  table.inv th { color: var(--muted); font-size: 11px; text-transform: uppercase; }
+  .pill { font-size: 11px; font-family: var(--mono); padding: 3px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); }
+  .pill.on { color: var(--ok); border-color: rgba(52, 211, 153, 0.35); background: rgba(52, 211, 153, 0.08); }
 </style>
 </head>
 <body>
@@ -166,211 +149,116 @@
   <div class="brand">
     <span class="dot"></span>
     <h1>Deep Creator Sprite</h1>
-    <span class="tag">Zero-Secret Fly Sprite</span>
   </div>
-  <div class="conn-strip" id="connStrip"></div>
-  <button class="btn" id="btnCheckpoint">Snapshot Checkpoint</button>
+  <div class="hdr-right">
+    <select id="engineSelect" title="Agent LLM Engine"></select>
+    <button class="btn" id="btnCheckpoint">Checkpoint</button>
+  </div>
 </header>
 
-<div class="layout">
+<div class="shell">
   <aside>
-    <div>
-      <label for="personaSelect">Active Cast Profile</label>
-      <select id="personaSelect"></select>
+    <button class="btn primary" id="btnNewChat">+ New Chat</button>
+    <div class="nav">
+      <button class="nav-btn active" data-view="chat">Chat</button>
+      <button class="nav-btn" data-view="cast">Cast Bible</button>
+      <button class="nav-btn" data-view="episodes">Episodes</button>
+      <button class="nav-btn" data-view="routines">Routines</button>
+      <button class="nav-btn" data-view="connectors">Connectors</button>
     </div>
-    <button class="btn primary" id="btnOpenBuilder">+ Create New Persona Profile</button>
+
     <div>
-      <div class="card-head" style="margin-bottom:6px">
-        <span class="card-title">Live Weather &amp; Outfit</span>
-      </div>
-      <div id="weatherBox" class="logs" style="font-size:11.5px;max-height:90px">Checking Open-Meteo...</div>
+      <div class="sec-lbl">Active Persona</div>
+      <select id="personaSelect" style="width:100%"></select>
     </div>
-    <div>
-      <div class="card-head" style="margin-bottom:6px">
-        <span class="card-title">Episodes</span>
-        <button class="btn" style="padding:3px 8px;font-size:11px" id="btnRefresh">Refresh</button>
-      </div>
-      <div class="ep-list" id="episodeList"></div>
+
+    <div style="flex:1;display:flex;flex-direction:column;min-height:0">
+      <div class="sec-lbl">Recent Chats</div>
+      <div class="thread-list" id="threadList"></div>
     </div>
   </aside>
 
-  <main>
-    <div class="stage-nav">
-      <button class="stage-btn active" data-stage="profile">1. Cast Profile &amp; Bible</button>
-      <button class="stage-btn" data-stage="respond">2. In-Character Agent Replies</button>
-      <button class="stage-btn" data-stage="studio">3. 9:16 Episode Studio</button>
+  <div class="workspace">
+    <!-- CHAT HOME -->
+    <div class="view active" id="view-chat">
+      <div class="chat-scroll" id="chatScroll"></div>
+      <div class="composer-wrap">
+        <div class="composer">
+          <input type="text" id="chatInput" placeholder="Message your creator agent (create a profile, pitch today's ideas, produce an episode, reply to a comment)..." />
+          <button class="btn primary" id="btnSend">Send</button>
+        </div>
+      </div>
     </div>
 
-    <!-- STAGE 1: CAST PROFILE BUILDER & DOSSIER -->
-    <div class="stage-view active" id="stage-profile">
-      <section class="card" id="builderCard" style="display:none">
-        <div class="card-head">
-          <span class="card-title">Create New Cast Profile (Exa + LLM + Chromium Card + Pinecone)</span>
-          <button class="btn" id="btnCloseBuilder">Close</button>
-        </div>
-        <div class="grid-2" style="margin-bottom:10px">
-          <div>
-            <label for="newName">Name (optional)</label>
-            <input type="text" id="newName" placeholder="e.g., Hana Sato" />
-          </div>
-          <div>
-            <label for="newCity">Home City</label>
-            <input type="text" id="newCity" placeholder="e.g., Vancouver, BC or Tokyo, Japan" />
-          </div>
-          <div>
-            <label for="newNiche">Niche</label>
-            <input type="text" id="newNiche" placeholder="e.g., Local transit, housing & indie dev tools" />
-          </div>
-          <div class="row">
-            <div style="flex:1">
-              <label for="newAge">Age</label>
-              <input type="number" id="newAge" value="24" min="18" max="75" />
-            </div>
-            <div style="flex:1">
-              <label for="newVoice">Voice</label>
-              <select id="newVoice">
-                <option value="female">Female (Aura-2 Thalia)</option>
-                <option value="male">Male (Aura-2 Apollo)</option>
-              </select>
+    <!-- CAST BIBLE -->
+    <div class="view" id="view-cast">
+      <div class="page-pad">
+        <section class="card">
+          <div class="card-head">
+            <span class="card-title" id="castTitle">Cast Profile Card</span>
+            <div style="display:flex;gap:8px">
+              <input type="file" id="avatarUpload" accept="image/*" style="display:none" />
+              <button class="btn" id="btnUploadAvatar">Upload Avatar</button>
+              <button class="btn" id="btnRenderCard">Re-Render Card</button>
             </div>
           </div>
-        </div>
-        <label for="newBrief">Creator Concept Brief</label>
-        <textarea id="newBrief" placeholder="Describe personality, visual style, everyday locations, and what they cover..."></textarea>
-        <div class="row" style="margin-top:10px;justify-content:space-between">
-          <span id="builderStatus" style="font-size:12px;color:var(--muted)"></span>
-          <button class="btn primary" id="btnCreateCast">Generate Full Cast Bible &amp; Profile Card</button>
-        </div>
-      </section>
-
-      <section class="card">
-        <div class="card-head">
-          <span class="card-title" id="profileHeading">Cast Profile Card</span>
-          <div class="row">
-            <input type="file" id="avatarUpload" accept="image/*" style="display:none" />
-            <button class="btn" id="btnUploadAvatar">Upload Anchor Avatar</button>
-            <button class="btn" id="btnRenderCard">Re-Render Card</button>
+          <img id="castCardImg" style="width:100%;border-radius:11px;border:1px solid var(--border)" alt="Profile Card" />
+        </section>
+        <section class="card">
+          <div class="card-head">
+            <span class="card-title">Weather-Matched Wardrobe</span>
+            <span id="weatherPill" class="pill on"></span>
           </div>
-        </div>
-        <img id="profileCardImg" class="profile-card-img" alt="Cast Profile Card" />
-      </section>
-
-      <section class="card">
-        <div class="tabs">
-          <button class="tab active" data-ptab="wardrobe">Weather Wardrobe</button>
-          <button class="tab" data-ptab="belongings">Personal Belongings</button>
-          <button class="tab" data-ptab="locks">Identity, Voice &amp; Anti-Slop</button>
-        </div>
-        <div class="tab-panel active" id="ptab-wardrobe">
           <div class="grid-3" id="wardrobeGrid"></div>
-        </div>
-        <div class="tab-panel" id="ptab-belongings">
-          <table class="inv"><thead><tr><th>Category</th><th>Locked Specification</th><th>Continuity Rule</th></tr></thead><tbody id="belongingsBody"></tbody></table>
-        </div>
-        <div class="tab-panel" id="ptab-locks">
-          <div class="logs" id="locksText" style="max-height:360px"></div>
-        </div>
-      </section>
+        </section>
+        <section class="card">
+          <div class="card-head"><span class="card-title">Personal Belongings &amp; Continuity Inventory</span></div>
+          <table class="inv"><thead><tr><th>Category</th><th>Locked Specification</th><th>Rule</th></tr></thead><tbody id="belongingsBody"></tbody></table>
+        </section>
+      </div>
     </div>
 
-    <!-- STAGE 2: IN-CHARACTER AGENT RESPONSES -->
-    <div class="stage-view" id="stage-respond">
-      <section class="card">
-        <div class="card-head">
-          <span class="card-title">In-Character Agent Responses (Profile + Weather + Pinecone Memory)</span>
-          <select id="replyChannel" style="width:auto">
-            <option value="chat">Direct Chat</option>
-            <option value="tiktok-comment">TikTok Comment Reply</option>
-            <option value="instagram-comment">Instagram Comment Reply</option>
-            <option value="youtube-comment">YouTube Shorts Reply</option>
-            <option value="x-reply">X Reply</option>
-          </select>
-        </div>
-        <div class="chat-feed" id="chatFeed">
-          <div style="font-size:12px;color:var(--muted)">Send a viewer comment or question — the agent responds strictly as your locked persona using their Personality Bible, live weather, and Pinecone episode history.</div>
-        </div>
-        <div class="row">
-          <input type="text" class="grow" id="chatInput" placeholder="e.g., Wait how do Fly Sprites keep API keys off the VM?" />
-          <button class="btn primary" id="btnSendChat">Respond as Persona</button>
-        </div>
-      </section>
+    <!-- EPISODES -->
+    <div class="view" id="view-episodes">
+      <div class="page-pad">
+        <section class="card">
+          <div class="card-head"><span class="card-title">Rendered Episodes</span></div>
+          <div id="episodesGrid" class="grid-3"></div>
+        </section>
+      </div>
     </div>
 
-    <!-- STAGE 3: EPISODE STUDIO -->
-    <div class="stage-view" id="stage-studio">
-      <section class="card">
-        <div class="card-head">
-          <span class="card-title">Autonomous 9:16 Episode Studio</span>
-          <span id="ghBadge" class="pill"></span>
-        </div>
-        <div class="row">
-          <input type="text" class="grow" id="topicInput" placeholder="Topic angle (or leave blank to research live trends via Exa)" />
-          <button class="btn primary" id="btnProduce">Produce Full Episode</button>
-          <button class="btn" id="btnPitch">Pitch + Flow Prompts</button>
-        </div>
-      </section>
-
-      <section class="card" id="jobCard" style="display:none">
-        <div class="card-head">
-          <span class="card-title" id="jobTitle">Active Pipeline</span>
-          <span class="pill" id="jobStatePill">idle</span>
-        </div>
-        <div class="steps" id="stepper">
-          <div class="step" data-step="researching">1. Exa + Pinecone</div>
-          <div class="step" data-step="scripting">2. 5-Beat Script</div>
-          <div class="step" data-step="producing_assets">3. Assets + B-Roll</div>
-          <div class="step" data-step="assembling">4. Deepgram + FFmpeg</div>
-          <div class="step" data-step="reviewing">5. Vision QA</div>
-          <div class="step" data-step="ready">6. Ready</div>
-        </div>
-        <div class="logs" id="jobLogs"></div>
-      </section>
-
-      <section class="card" id="episodeCard" style="display:none">
-        <div class="card-head">
-          <span class="card-title" id="epHeading">Episode Preview</span>
-          <div class="row">
-            <input type="file" id="clipUpload" accept="video/*" multiple style="display:none" />
-            <button class="btn" id="btnUploadClips">Upload Google Flow Clips</button>
-            <button class="btn" id="btnReassemble">Re-Assemble Master</button>
+    <!-- ROUTINES -->
+    <div class="view" id="view-routines">
+      <div class="page-pad">
+        <section class="card">
+          <div class="card-head">
+            <span class="card-title">Scheduled Sprite Routines</span>
+            <button class="btn primary" id="btnQuickRoutine">+ Daily Morning Pitches (8am PT)</button>
           </div>
-        </div>
-
-        <div class="theater">
-          <div>
-            <div class="phone-frame" id="playerBox"></div>
-            <div style="margin-top:10px;display:flex;gap:8px;justify-content:center">
-              <button class="btn" id="btnShowVideo">Video</button>
-              <button class="btn" id="btnShowCover">9:16 Cover</button>
-            </div>
-          </div>
-
-          <div>
-            <div class="metrics" id="metricsRow"></div>
-            <div class="tabs">
-              <button class="tab active" data-etab="qa">QA Contact Sheet</button>
-              <button class="tab" data-etab="beats">Script &amp; Flow Prompts</button>
-              <button class="tab" data-etab="captions">Social Captions</button>
-              <button class="tab" data-etab="review">QA Review</button>
-            </div>
-            <div class="tab-panel active" id="etab-qa"><img id="qaBeatsImg" class="qa-img" alt="QA Beats" /></div>
-            <div class="tab-panel" id="etab-beats"></div>
-            <div class="tab-panel" id="etab-captions"><div class="logs" id="captionsBox"></div></div>
-            <div class="tab-panel" id="etab-review"><div class="logs" id="reviewBox"></div></div>
-          </div>
-        </div>
-      </section>
+          <div id="routinesList" style="display:flex;flex-direction:column;gap:8px"></div>
+        </section>
+      </div>
     </div>
-  </main>
+
+    <!-- CONNECTORS -->
+    <div class="view" id="view-connectors">
+      <div class="page-pad">
+        <section class="card">
+          <div class="card-head"><span class="card-title">Zero-Secret Fly Sprites Connectors &amp; Engines</span></div>
+          <div id="connectorsBox" class="grid-3"></div>
+        </section>
+      </div>
+    </div>
+  </div>
 </div>
 
 <script>
 let personas = [];
 let currentPersona = "sample-creator";
-let currentSlug = null;
-let currentWeather = null;
-let chatHistory = [];
-let pollTimer = null;
+let threads = [];
+let currentThread = null;
+const jobPollers = new Map();
 
 async function api(path, opts) {
   const res = await fetch(path, opts);
@@ -379,370 +267,380 @@ async function api(path, opts) {
   return data;
 }
 
-function switchStage(stage) {
-  document.querySelectorAll(".stage-btn").forEach((b) => b.classList.toggle("active", b.dataset.stage === stage));
-  document.querySelectorAll(".stage-view").forEach((v) => v.classList.toggle("active", v.id === `stage-${stage}`));
+function esc(s) {
+  return String(s ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
 }
 
-async function loadHealth() {
-  const data = await api("/api/health");
-  const strip = document.getElementById("connStrip");
-  strip.innerHTML = "";
-  const modelPill = document.createElement("span");
-  modelPill.className = "pill blue";
-  modelPill.textContent = data.llmModel;
-  strip.appendChild(modelPill);
-  for (const t of data.connectors.optionalTargets) {
-    const label = t.provider === "custom_api" ? "buffer" : t.provider;
-    const el = document.createElement("span");
-    el.className = "pill" + (t.connected ? " on" : "");
-    el.innerHTML = `<span class="pdot"></span>${label}`;
-    strip.appendChild(el);
-  }
-  const gh = document.getElementById("ghBadge");
-  if (data.githubUser) {
-    gh.className = "pill on";
-    gh.innerHTML = `<span class="pdot"></span>@${data.githubUser}`;
-  } else {
-    gh.textContent = "GitHub disconnected";
-  }
+function switchView(view) {
+  document.querySelectorAll(".nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.view === view));
+  document.querySelectorAll(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${view}`));
+  if (view === "cast") renderCastView();
+  if (view === "episodes") renderEpisodesView();
+  if (view === "routines") renderRoutinesView();
+  if (view === "connectors") renderConnectorsView();
 }
 
-async function loadCast() {
-  const data = await api("/api/cast");
-  personas = data.personas || [];
-  const sel = document.getElementById("personaSelect");
-  sel.innerHTML = "";
+async function loadBootstrap() {
+  const [health, castData, thrData] = await Promise.all([
+    api("/api/health"),
+    api("/api/cast"),
+    api("/api/chat/threads"),
+  ]);
+
+  const engSel = document.getElementById("engineSelect");
+  engSel.innerHTML = "";
+  for (const e of health.engines || []) {
+    const opt = document.createElement("option");
+    opt.value = e.id;
+    opt.textContent = `${e.label}${e.available ? "" : " (unavailable)"}`;
+    engSel.appendChild(opt);
+  }
+  engSel.value = health.activeEngine || "openrouter";
+
+  personas = castData.personas || [];
+  const pSel = document.getElementById("personaSelect");
+  pSel.innerHTML = "";
   for (const p of personas) {
     const opt = document.createElement("option");
     opt.value = p.id;
     opt.textContent = `${p.displayName} (${p.id})`;
-    sel.appendChild(opt);
+    pSel.appendChild(opt);
   }
-  if (personas.length > 0 && !personas.some((p) => p.id === currentPersona)) {
+  if (personas.length && !personas.some((p) => p.id === currentPersona)) {
     currentPersona = personas[0].id;
   }
-  sel.value = currentPersona;
-  await renderCurrentPersona();
-}
+  pSel.value = currentPersona;
 
-async function renderCurrentPersona() {
-  const p = personas.find((x) => x.id === currentPersona);
-  if (!p) return;
-
-  // Weather + recommended outfit
-  try {
-    currentWeather = await api(`/api/cast/${encodeURIComponent(p.id)}/weather`);
-    document.getElementById("weatherBox").textContent =
-      `${currentWeather.weather?.summary || "Weather unavailable"}\nToday's outfit: ${currentWeather.recommendedOutfit}`;
-  } catch {
-    document.getElementById("weatherBox").textContent = "Weather lookup unavailable";
-  }
-
-  // Profile card image
-  document.getElementById("profileHeading").textContent = `${p.displayName} — Cast Profile Card`;
-  const cardImg = document.getElementById("profileCardImg");
-  if (p.hasProfileCard) {
-    cardImg.src = `/api/cast/${encodeURIComponent(p.id)}/file/profile-card.png?t=${Date.now()}`;
-    cardImg.style.display = "block";
+  threads = thrData.threads || [];
+  renderThreadList();
+  if (!currentThread && threads.length > 0) {
+    await openThread(threads[0].id);
   } else {
-    cardImg.style.display = "none";
-  }
-
-  // Wardrobe grid
-  const wGrid = document.getElementById("wardrobeGrid");
-  const rec = (currentWeather?.recommendedOutfit || "").toLowerCase();
-  if (p.bible?.wardrobe?.length) {
-    wGrid.innerHTML = p.bible.wardrobe
-      .map((w) => {
-        const isToday = rec.includes(w.name.toLowerCase());
-        return `<div class="wardrobe-card${isToday ? " today" : ""}">
-          <div class="wt">${w.weatherTag}${isToday ? " · TODAY'S PICK" : ""}</div>
-          <div class="wn">${w.name}</div>
-          <div class="wg">${w.garments}</div>
-        </div>`;
-      })
-      .join("");
-  } else {
-    wGrid.innerHTML = `<div class="logs">${p.wardrobeRotation.join("\n")}</div>`;
-  }
-
-  // Belongings table
-  const bBody = document.getElementById("belongingsBody");
-  if (p.bible?.belongings?.length) {
-    bBody.innerHTML = p.bible.belongings
-      .map((b) => `<tr><td><strong>${b.category}</strong></td><td>${b.spec}</td><td style="color:var(--muted)">${b.referenceNote}</td></tr>`)
-      .join("");
-  } else {
-    bBody.innerHTML = `<tr><td colspan="3" style="color:var(--muted)">No structured belongings table yet.</td></tr>`;
-  }
-
-  // Identity, Voice & Banned Slop
-  document.getElementById("locksText").textContent =
-    `=== NEVER-CHANGE IDENTITY LOCK ===\n${p.bible?.neverChangeIdentityLock || p.passportMd}\n\n=== VOICE LOCK ===\n${p.voiceProfile.veo_voice_lock}\n\n=== CONTINUITY RULES ===\n${(p.bible?.continuityRules || []).map((x) => "- " + x).join("\n")}\n\n=== BANNED AI SLOP ===\n${(p.bible?.bannedAiSlop || []).map((x) => "- " + x).join("\n")}`;
-
-  // Episodes list
-  const list = document.getElementById("episodeList");
-  list.innerHTML = "";
-  if (p.episodes.length === 0) {
-    list.innerHTML = '<div style="font-size:12px;color:var(--muted)">No episodes yet.</div>';
-  } else {
-    for (const slug of p.episodes) {
-      const btn = document.createElement("button");
-      btn.className = "ep-item" + (slug === currentSlug ? " active" : "");
-      btn.textContent = slug;
-      btn.onclick = () => {
-        switchStage("studio");
-        selectEpisode(slug);
-      };
-      list.appendChild(btn);
-    }
-    if (!currentSlug) selectEpisode(p.episodes[0]);
+    renderChat();
   }
 }
 
-async function selectEpisode(slug) {
-  currentSlug = slug;
-  const ep = await api(`/api/episodes/${encodeURIComponent(currentPersona)}/${encodeURIComponent(slug)}`);
-  document.getElementById("episodeCard").style.display = "block";
-  document.getElementById("epHeading").textContent = ep.script?.title || slug;
-
-  const base = `/api/media/${encodeURIComponent(currentPersona)}/${encodeURIComponent(slug)}`;
-  const playerBox = document.getElementById("playerBox");
-  window.__showMedia = (mode) => {
-    if (mode === "cover" && ep.hasCover) {
-      playerBox.innerHTML = `<img src="${base}/cover-9x16.jpg?t=${Date.now()}" alt="Cover" />`;
-    } else if (ep.hasFinalMp4) {
-      playerBox.innerHTML = `<video controls playsinline src="${base}/final.mp4?t=${Date.now()}"></video>`;
-    } else {
-      playerBox.innerHTML = `<div style="padding:20px;color:var(--muted);font-size:12.5px">No final.mp4 yet.</div>`;
-    }
-  };
-  window.__showMedia(ep.hasFinalMp4 ? "video" : "cover");
-
-  const qaImg = document.getElementById("qaBeatsImg");
-  qaImg.src = ep.hasQaBeats ? `${base}/qa/qa-beats.png?t=${Date.now()}` : "";
-  qaImg.style.display = ep.hasQaBeats ? "block" : "none";
-  document.getElementById("captionsBox").textContent = ep.captionsMd || "No CAPTIONS.md yet.";
-  document.getElementById("reviewBox").textContent = ep.reviewMd || "No REVIEW.md yet.";
-
-  const beatsPanel = document.getElementById("etab-beats");
-  if (ep.script?.beats?.length) {
-    beatsPanel.innerHTML = ep.script.beats
-      .map((b) => `<div class="beat-card"><h4>Beat ${b.beatNumber}: ${b.label} — ${b.scene}</h4><p>"${b.spokenLine}"</p><pre>${b.flowPrompt}</pre></div>`)
-      .join("");
-  } else {
-    beatsPanel.innerHTML = `<div class="logs">${ep.scriptMd || "No script yet."}</div>`;
+function renderThreadList() {
+  const box = document.getElementById("threadList");
+  box.innerHTML = "";
+  for (const t of threads) {
+    const btn = document.createElement("button");
+    btn.className = "thr-btn" + (currentThread?.id === t.id ? " active" : "");
+    btn.textContent = t.title || "Chat";
+    btn.onclick = () => openThread(t.id);
+    box.appendChild(btn);
   }
-
-  document.getElementById("metricsRow").innerHTML = `
-    <div class="metric"><div class="k">Clips</div><div class="v">${ep.clips.length}</div></div>
-    <div class="metric"><div class="k">Framing</div><div class="v" style="font-size:12px">${ep.script?.framing || "-"}</div></div>
-    <div class="metric"><div class="k">Tone</div><div class="v" style="font-size:12px">${ep.script?.tone || "-"}</div></div>
-    <div class="metric"><div class="k">Master</div><div class="v">${ep.hasFinalMp4 ? "1080×1920" : "Pending"}</div></div>
-  `;
 }
 
-function renderJob(job) {
-  document.getElementById("jobCard").style.display = "block";
-  document.getElementById("jobTitle").textContent = `Job ${job.id} · ${job.episodeSlug}`;
-  const pill = document.getElementById("jobStatePill");
-  pill.textContent = job.state;
-  pill.className = "pill" + (job.state === "ready" ? " on" : "");
-
-  const order = ["researching", "scripting", "producing_assets", "assembling", "reviewing", "ready"];
-  const curIdx = order.indexOf(job.state);
-  document.querySelectorAll("#stepper .step").forEach((el) => {
-    const idx = order.indexOf(el.dataset.step);
-    el.className = "step";
-    if (job.state === "failed" && idx === Math.max(0, curIdx)) el.classList.add("failed");
-    else if (curIdx > idx || job.state === "ready") el.classList.add("done");
-    else if (curIdx === idx) el.classList.add("active");
-  });
-  document.getElementById("jobLogs").textContent = (job.logs || []).join("\n");
+async function openThread(id) {
+  const data = await api(`/api/chat/threads/${encodeURIComponent(id)}`);
+  currentThread = data.thread;
+  if (currentThread.personaId) {
+    currentPersona = currentThread.personaId;
+    document.getElementById("personaSelect").value = currentPersona;
+  }
+  renderThreadList();
+  renderChat();
+  switchView("chat");
 }
 
-async function pollJob(jobId) {
-  clearInterval(pollTimer);
+function renderCardHtml(card) {
+  const d = card.data || {};
+  if (card.type === "profile_card") {
+    return `<div class="inline-card">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+        <strong>${esc(d.displayName)} (${esc(d.personaId)}) — ${esc(d.city || "")}</strong>
+        <span class="pill on">${esc(d.wardrobeCount || 0)} outfits · ${esc(d.belongingsCount || 0)} belongings</span>
+      </div>
+      ${d.weather ? `<div style="font-size:12px;color:var(--ok)">Live weather: ${esc(d.weather)} · Today's pick: ${esc(d.todayOutfit || "")}</div>` : ""}
+      ${d.cardUrl ? `<img class="card-img" src="${esc(d.cardUrl)}" alt="Cast Profile Card" />` : ""}
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn primary" onclick="sendQuick('Pitch 3 episode ideas for today')">Pitch 3 Ideas</button>
+        <button class="btn" onclick="switchView('cast')">Open Cast Bible</button>
+      </div>
+    </div>`;
+  }
+  if (card.type === "pitch_cards") {
+    const pitches = d.pitches || [];
+    return `<div class="inline-card">
+      <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap">
+        <strong>Today's 3 Episode Pitches · ${esc(d.displayName)}</strong>
+        <span class="pill on">${esc(d.weather?.summary || "Live Weather")}</span>
+      </div>
+      <div class="pitch-grid">
+        ${pitches.map((p) => `<div class="pitch-box">
+          <h4>#${p.number}: ${esc(p.title)}</h4>
+          <p><strong>Hook:</strong> "${esc(p.hook)}"</p>
+          <p><strong>Twist:</strong> ${esc(p.twist)}</p>
+          <button class="btn primary" style="margin-top:auto" onclick="sendQuick('Produce pitch #${p.number}: ${esc(p.title).replace(/'/g,"")}')">Produce #${p.number}</button>
+        </div>`).join("")}
+      </div>
+    </div>`;
+  }
+  if (card.type === "episode_job") {
+    const jid = esc(d.jobId);
+    setTimeout(() => attachJobPoller(d.jobId), 80);
+    return `<div class="inline-card" id="job-card-${jid}">
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <strong>Autonomous Sprite Production · ${jid}</strong>
+        <span class="pill" id="job-state-${jid}">starting</span>
+      </div>
+      <div id="job-body-${jid}" class="logs-mini">Starting Exa → OpenRouter → Deepgram → Playwright → FFmpeg...</div>
+    </div>`;
+  }
+  if (card.type === "persona_reply") {
+    return `<div class="inline-card">
+      <div style="display:flex;justify-content:space-between">
+        <strong>${esc(d.displayName)} (${esc(d.channel)})</strong>
+        <span class="pill on">${esc(d.model || "")}</span>
+      </div>
+      <div style="font-size:15px;padding:10px 12px;background:var(--bg);border-radius:10px;border-left:3px solid var(--accent)">"${esc(d.reply)}"</div>
+    </div>`;
+  }
+  if (card.type === "routine") {
+    return `<div class="inline-card">
+      <div style="display:flex;justify-content:space-between">
+        <strong>Scheduled Routine: ${esc(d.name)}</strong>
+        <span class="pill on">${esc(d.schedule)}</span>
+      </div>
+      <div style="font-size:12.5px;color:var(--muted)">${esc(d.prompt)}</div>
+    </div>`;
+  }
+  if (card.type === "connectors") {
+    const list = d.connectors?.optionalTargets || [];
+    return `<div class="inline-card">
+      <strong>Zero-Secret Fly Sprites Connectors</strong>
+      <div style="display:flex;flex-wrap:wrap;gap:6px">${list.map((c) => `<span class="pill ${c.connected ? "on" : ""}">${c.provider === "custom_api" ? "buffer" : c.provider}</span>`).join("")}</div>
+    </div>`;
+  }
+  return "";
+}
+
+function attachJobPoller(jobId) {
+  if (!jobId || jobPollers.has(jobId)) return;
   const tick = async () => {
-    const job = await api(`/api/jobs/${encodeURIComponent(jobId)}`);
-    renderJob(job);
-    if (job.state === "ready" || job.state === "failed") {
-      clearInterval(pollTimer);
-      await loadCast();
-      if (job.episodeSlug && job.episodeSlug !== "pending") await selectEpisode(job.episodeSlug);
-    }
+    try {
+      const job = await api(`/api/jobs/${encodeURIComponent(jobId)}`);
+      const st = document.getElementById(`job-state-${jobId}`);
+      const body = document.getElementById(`job-body-${jobId}`);
+      if (!st || !body) { clearInterval(jobPollers.get(jobId)); jobPollers.delete(jobId); return; }
+      st.textContent = job.state;
+      if (job.state === "ready") {
+        st.className = "pill on";
+        clearInterval(jobPollers.get(jobId));
+        jobPollers.delete(jobId);
+        const base = `/api/media/${encodeURIComponent(job.personaId)}/${encodeURIComponent(job.episodeSlug)}`;
+        body.className = "job-theater";
+        body.innerHTML = `
+          <div class="phone-mini"><video controls playsinline src="${base}/final.mp4"></video></div>
+          <div style="display:flex;flex-direction:column;gap:8px">
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              <span class="pill on">${job.assemble?.durationSec}s</span>
+              <span class="pill on">${job.assemble?.audioCheck?.integrated_lufs} LUFS</span>
+              <span class="pill on">QA: ${job.qa?.verdict}</span>
+            </div>
+            <img class="card-img" src="${base}/qa/qa-beats.png" alt="QA Beats" />
+            <div class="logs-mini">${esc((job.logs || []).slice(-6).join("\n"))}</div>
+          </div>`;
+      } else {
+        body.textContent = (job.logs || []).join("\n");
+        if (job.state === "failed") {
+          clearInterval(jobPollers.get(jobId));
+          jobPollers.delete(jobId);
+        }
+      }
+    } catch {}
   };
-  await tick();
-  pollTimer = setInterval(tick, 2000);
+  tick();
+  jobPollers.set(jobId, setInterval(tick, 2500));
 }
 
-// Event bindings
-document.querySelectorAll(".stage-btn").forEach((b) => (b.onclick = () => switchStage(b.dataset.stage)));
-document.querySelectorAll("[data-ptab]").forEach((t) => {
-  t.onclick = () => {
-    document.querySelectorAll("[data-ptab]").forEach((x) => x.classList.remove("active"));
-    document.querySelectorAll("#stage-profile .tab-panel").forEach((x) => x.classList.remove("active"));
-    t.classList.add("active");
-    document.getElementById(`ptab-${t.dataset.ptab}`).classList.add("active");
-  };
-});
-document.querySelectorAll("[data-etab]").forEach((t) => {
-  t.onclick = () => {
-    document.querySelectorAll("[data-etab]").forEach((x) => x.classList.remove("active"));
-    document.querySelectorAll("#stage-studio .tab-panel").forEach((x) => x.classList.remove("active"));
-    t.classList.add("active");
-    document.getElementById(`etab-${t.dataset.etab}`).classList.add("active");
-  };
-});
-
-document.getElementById("personaSelect").onchange = async (e) => {
-  currentPersona = e.target.value;
-  currentSlug = null;
-  chatHistory = [];
-  await renderCurrentPersona();
-};
-document.getElementById("btnRefresh").onclick = () => { loadHealth(); loadCast(); };
-document.getElementById("btnOpenBuilder").onclick = () => {
-  switchStage("profile");
-  document.getElementById("builderCard").style.display = "block";
-};
-document.getElementById("btnCloseBuilder").onclick = () => {
-  document.getElementById("builderCard").style.display = "none";
-};
-
-document.getElementById("btnCreateCast").onclick = async () => {
-  const btn = document.getElementById("btnCreateCast");
-  const st = document.getElementById("builderStatus");
-  const brief = document.getElementById("newBrief").value.trim();
-  if (!brief) { st.textContent = "Enter a creator brief first."; return; }
-  btn.disabled = true;
-  st.textContent = "Researching city via Exa, authoring Cast Bible, rendering Profile Card...";
-  try {
-    const res = await api("/api/cast/create", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        brief,
-        name: document.getElementById("newName").value.trim() || undefined,
-        city: document.getElementById("newCity").value.trim() || undefined,
-        niche: document.getElementById("newNiche").value.trim() || undefined,
-        age: Number(document.getElementById("newAge").value) || undefined,
-        voiceGender: document.getElementById("newVoice").value,
-      }),
-    });
-    currentPersona = res.profile.id;
-    currentSlug = null;
-    document.getElementById("builderCard").style.display = "none";
-    st.textContent = "";
-    await loadCast();
-  } catch (err) {
-    st.textContent = `Error: ${err.message}`;
-  } finally {
-    btn.disabled = false;
+function renderChat() {
+  const scroll = document.getElementById("chatScroll");
+  if (!currentThread || currentThread.messages.length === 0) {
+    scroll.innerHTML = `<div class="empty-hero">
+      <h2>Message your AI Creator Studio Agent</h2>
+      <div class="chips">
+        <button class="chip" onclick="sendQuick('Build a new creator profile: 22yo Korean-Canadian vlogger in Vancouver covering hidden city spots and local tech')">Create a new Cast Profile</button>
+        <button class="chip" onclick="sendQuick('Show my active Cast Profile and today\\'s weather-matched outfit')">Inspect Cast Profile + Live Weather</button>
+        <button class="chip" onclick="sendQuick('Pitch 3 episode ideas for today')">Pitch 3 Ideas for Today</button>
+        <button class="chip" onclick="sendQuick('Reply to this TikTok comment in character: wait how do Fly Sprites keep API keys off the VM?')">Reply to a Comment in Character</button>
+      </div>
+    </div>`;
+    return;
   }
-};
 
-document.getElementById("btnUploadAvatar").onclick = () => document.getElementById("avatarUpload").click();
-document.getElementById("avatarUpload").onchange = async (e) => {
-  const file = e.target.files?.[0];
-  if (!file) return;
-  const form = new FormData();
-  form.append("file", file, file.name);
-  await api(`/api/cast/${encodeURIComponent(currentPersona)}/avatar`, { method: "POST", body: form });
-  await loadCast();
-};
-document.getElementById("btnRenderCard").onclick = async () => {
-  await api(`/api/cast/${encodeURIComponent(currentPersona)}/render-card`, { method: "POST" });
-  await loadCast();
-};
+  scroll.innerHTML = currentThread.messages
+    .map((m) => `<div class="bubble-row ${m.role}">
+      ${m.toolTraces?.length ? `<div class="traces">${m.toolTraces.map((t) => `<span class="trace-pill">${esc(t.name)}: ${esc(t.summary)}</span>`).join("")}</div>` : ""}
+      <div class="bubble">${esc(m.content)}</div>
+      ${(m.cards || []).map(renderCardHtml).join("")}
+    </div>`)
+    .join("");
+  scroll.scrollTop = scroll.scrollHeight;
+}
 
-document.getElementById("btnSendChat").onclick = async () => {
+async function sendQuick(text) {
+  document.getElementById("chatInput").value = text;
+  await sendMessage();
+}
+window.sendQuick = sendQuick;
+window.switchView = switchView;
+
+async function sendMessage() {
   const input = document.getElementById("chatInput");
   const msg = input.value.trim();
   if (!msg) return;
-  const channel = document.getElementById("replyChannel").value;
-  const feed = document.getElementById("chatFeed");
-  if (chatHistory.length === 0) feed.innerHTML = "";
-  feed.innerHTML += `<div class="msg user"><div class="m-meta">VIEWER (${channel})</div>${msg}</div>`;
   input.value = "";
-  const btn = document.getElementById("btnSendChat");
+  const btn = document.getElementById("btnSend");
   btn.disabled = true;
-  try {
-    const res = await api(`/api/cast/${encodeURIComponent(currentPersona)}/respond`, {
+
+  if (!currentThread) {
+    const created = await api("/api/chat/threads", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ message: msg, channel, history: chatHistory }),
+      body: JSON.stringify({ personaId: currentPersona }),
     });
-    chatHistory.push({ role: "user", content: msg }, { role: "assistant", content: res.reply });
-    feed.innerHTML += `<div class="msg bot"><div class="m-meta">${res.displayName} · ${res.model} · ${res.memoryUsed.length} memory hits</div>${res.reply}</div>`;
-    feed.scrollTop = feed.scrollHeight;
-  } finally {
-    btn.disabled = false;
+    currentThread = created.thread;
   }
-};
+  currentThread.messages.push({ id: "tmp", role: "user", content: msg, timestamp: new Date().toISOString() });
+  renderChat();
 
-document.getElementById("btnCheckpoint").onclick = async () => {
-  const btn = document.getElementById("btnCheckpoint");
-  btn.disabled = true;
+  const scroll = document.getElementById("chatScroll");
+  const thinking = document.createElement("div");
+  thinking.className = "bubble-row assistant";
+  thinking.innerHTML = `<div class="bubble" style="color:var(--muted)">Working on Sprite tools...</div>`;
+  scroll.appendChild(thinking);
+  scroll.scrollTop = scroll.scrollHeight;
+
   try {
-    const res = await api("/api/checkpoints", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ comment: "manual-ui" }) });
-    btn.textContent = res.ok ? "Checkpointed!" : "Local mode";
-    setTimeout(() => (btn.textContent = "Snapshot Checkpoint"), 2000);
+    const res = await api("/api/chat/message", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ threadId: currentThread.id, message: msg, personaId: currentPersona }),
+    });
+    currentThread = res.thread;
+    await loadBootstrap();
+    renderChat();
+  } catch (err) {
+    thinking.innerHTML = `<div class="bubble" style="color:var(--err)">Error: ${esc(err.message)}</div>`;
   } finally {
     btn.disabled = false;
   }
+}
+
+async function renderCastView() {
+  const p = personas.find((x) => x.id === currentPersona);
+  if (!p) return;
+  document.getElementById("castTitle").textContent = `${p.displayName} (${p.id})`;
+  document.getElementById("castCardImg").src = `/api/cast/${encodeURIComponent(p.id)}/file/profile-card.png?t=${Date.now()}`;
+  const w = await api(`/api/cast/${encodeURIComponent(p.id)}/weather`).catch(() => null);
+  document.getElementById("weatherPill").textContent = w?.weather?.summary || "Weather n/a";
+  const rec = (w?.recommendedOutfit || "").toLowerCase();
+  document.getElementById("wardrobeGrid").innerHTML = (p.bible?.wardrobe || [])
+    .map((o) => {
+      const isToday = rec.includes(o.name.toLowerCase());
+      return `<div class="w-card ${isToday ? "today" : ""}">
+        <div style="font-size:10.5px;color:var(--blue);font-weight:700">${esc(o.weatherTag)}${isToday ? " · TODAY" : ""}</div>
+        <div style="font-size:13.5px;font-weight:700;margin-top:2px">${esc(o.name)}</div>
+        <div style="font-size:12px;color:var(--muted);margin-top:4px">${esc(o.garments)}</div>
+      </div>`;
+    })
+    .join("");
+  document.getElementById("belongingsBody").innerHTML = (p.bible?.belongings || [])
+    .map((b) => `<tr><td><strong>${esc(b.category)}</strong></td><td>${esc(b.spec)}</td><td style="color:var(--muted)">${esc(b.referenceNote)}</td></tr>`)
+    .join("");
+}
+
+async function renderEpisodesView() {
+  const p = personas.find((x) => x.id === currentPersona);
+  const grid = document.getElementById("episodesGrid");
+  if (!p || !p.episodes.length) {
+    grid.innerHTML = `<div style="color:var(--muted);font-size:13px">No episodes yet — ask the agent in Chat to produce one.</div>`;
+    return;
+  }
+  grid.innerHTML = p.episodes
+    .map((slug) => {
+      const base = `/api/media/${encodeURIComponent(p.id)}/${encodeURIComponent(slug)}`;
+      return `<div class="w-card" style="display:flex;flex-direction:column;gap:8px">
+        <div style="font-family:var(--mono);font-size:11.5px;color:var(--accent)">${esc(slug)}</div>
+        <div class="phone-mini"><video controls playsinline poster="${base}/cover-9x16.jpg" src="${base}/final.mp4"></video></div>
+      </div>`;
+    })
+    .join("");
+}
+
+async function renderRoutinesView() {
+  const data = await api("/api/routines");
+  const list = document.getElementById("routinesList");
+  if (!data.routines?.length) {
+    list.innerHTML = `<div style="color:var(--muted);font-size:13px">No routines yet. Add one or ask the agent in Chat.</div>`;
+    return;
+  }
+  list.innerHTML = data.routines
+    .map((r) => `<div class="w-card" style="display:flex;justify-content:space-between;align-items:center;gap:10px">
+      <div><strong>${esc(r.name)}</strong> <span class="pill on">${esc(r.schedule)}</span><div style="font-size:12px;color:var(--muted);margin-top:3px">${esc(r.prompt)}</div></div>
+      <span class="pill ${r.enabled ? "on" : ""}">${r.enabled ? "Active" : "Paused"}</span>
+    </div>`)
+    .join("");
+}
+
+async function renderConnectorsView() {
+  const health = await api("/api/health");
+  const cards = [
+    ...(health.engines || []).map((e) => `<div class="w-card"><div style="font-size:11px;color:var(--blue);font-weight:700">ENGINE · ${esc(e.kind)}</div><div style="font-weight:700;margin-top:2px">${esc(e.label)}</div><div style="font-size:12px;color:var(--muted);margin-top:4px">${esc(e.detail)}</div></div>`),
+    ...(health.connectors?.optionalTargets || []).map((c) => `<div class="w-card"><div style="font-size:11px;color:${c.connected ? "var(--ok)" : "var(--muted)"};font-weight:700">CONNECTOR · ${c.connected ? "CONNECTED" : "AVAILABLE"}</div><div style="font-weight:700;margin-top:2px">${esc(c.provider === "custom_api" ? "buffer" : c.provider)}</div></div>`),
+  ];
+  document.getElementById("connectorsBox").innerHTML = cards.join("");
+}
+
+document.querySelectorAll(".nav-btn").forEach((b) => (b.onclick = () => switchView(b.dataset.view)));
+document.getElementById("btnSend").onclick = sendMessage;
+document.getElementById("chatInput").onkeydown = (e) => { if (e.key === "Enter") sendMessage(); };
+document.getElementById("btnNewChat").onclick = async () => {
+  const res = await api("/api/chat/threads", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ personaId: currentPersona }) });
+  currentThread = res.thread;
+  await loadBootstrap();
+  switchView("chat");
 };
-document.getElementById("btnProduce").onclick = async () => {
-  switchStage("studio");
-  const topicHint = document.getElementById("topicInput").value.trim();
-  const res = await api("/api/episodes/produce-demo", {
+document.getElementById("personaSelect").onchange = (e) => {
+  currentPersona = e.target.value;
+  renderCastView();
+};
+document.getElementById("engineSelect").onchange = async (e) => {
+  await api("/api/engines", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ engine: e.target.value }) });
+};
+document.getElementById("btnCheckpoint").onclick = async () => {
+  const b = document.getElementById("btnCheckpoint");
+  b.disabled = true;
+  const r = await api("/api/checkpoints", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ comment: "ui" }) });
+  b.textContent = r.ok ? "Saved!" : "Local";
+  setTimeout(() => { b.textContent = "Checkpoint"; b.disabled = false; }, 1800);
+};
+document.getElementById("btnUploadAvatar").onclick = () => document.getElementById("avatarUpload").click();
+document.getElementById("avatarUpload").onchange = async (e) => {
+  const f = e.target.files?.[0];
+  if (!f) return;
+  const form = new FormData();
+  form.append("file", f, f.name);
+  await api(`/api/cast/${encodeURIComponent(currentPersona)}/avatar`, { method: "POST", body: form });
+  await loadBootstrap();
+  renderCastView();
+};
+document.getElementById("btnRenderCard").onclick = async () => {
+  await api(`/api/cast/${encodeURIComponent(currentPersona)}/render-card`, { method: "POST" });
+  renderCastView();
+};
+document.getElementById("btnQuickRoutine").onclick = async () => {
+  await api("/api/routines", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ personaId: currentPersona, topicHint }),
+    body: JSON.stringify({ personaId: currentPersona, name: "Morning Weather + 3 Pitches", schedule: "0 15 * * *", prompt: "Check live city weather, research local trends via Exa, and prepare 3 episode pitches for approval." }),
   });
-  pollJob(res.job.id);
-};
-document.getElementById("btnPitch").onclick = async () => {
-  const btn = document.getElementById("btnPitch");
-  btn.disabled = true;
-  try {
-    const topicHint = document.getElementById("topicInput").value.trim();
-    const res = await api("/api/episodes/pitch", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ personaId: currentPersona, topicHint }),
-    });
-    await loadCast();
-    await selectEpisode(res.script.slug);
-  } finally {
-    btn.disabled = false;
-  }
-};
-document.getElementById("btnShowVideo").onclick = () => window.__showMedia?.("video");
-document.getElementById("btnShowCover").onclick = () => window.__showMedia?.("cover");
-document.getElementById("btnUploadClips").onclick = () => { if (currentSlug) document.getElementById("clipUpload").click(); };
-document.getElementById("clipUpload").onchange = async (e) => {
-  const files = e.target.files;
-  if (!files?.length || !currentSlug) return;
-  const form = new FormData();
-  form.append("kind", "clips");
-  for (const f of files) form.append("files", f, f.name);
-  await api(`/api/episodes/${encodeURIComponent(currentPersona)}/${encodeURIComponent(currentSlug)}/upload`, { method: "POST", body: form });
-  await selectEpisode(currentSlug);
-};
-document.getElementById("btnReassemble").onclick = async () => {
-  if (!currentSlug) return;
-  const res = await api(`/api/episodes/${encodeURIComponent(currentPersona)}/${encodeURIComponent(currentSlug)}/assemble`, { method: "POST" });
-  pollJob(res.job.id);
+  renderRoutinesView();
 };
 
-(async () => {
-  await loadHealth();
-  await loadCast();
-  const jobs = await api("/api/jobs");
-  if (jobs.jobs?.length) renderJob(jobs.jobs[0]);
-})();
+loadBootstrap();
 </script>
 </body>
 </html>

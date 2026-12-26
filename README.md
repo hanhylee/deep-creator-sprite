@@ -1,67 +1,64 @@
-# Deep Creator Sprite
+<h1 align="center">Deep Creator Sprite</h1>
 
-**A zero-secret, autonomous 9:16 vertical AI Creator Studio Agent running on a [Fly.io Sprite](https://fly.io/sprites/).**  
-Built for **Fly.io Hack-mas 2026**.
+<h3 align="center">An open-source, zero-secret AI creator studio agent living on a Fly.io Sprite</h3>
 
-## What It Does
+<p align="center">
+  <b>Claude Code</b> · <b>Codex</b> · <b>Gemini CLI</b> · <b>OpenRouter</b> · <b>Deepgram</b> · <b>Pinecone</b> · <b>Exa</b> · <b>GitHub</b> · <b>Box</b>
+</p>
 
-`deep-creator-sprite` lives persistently on a single Fly.io Sprite and runs a full pro-vlogger short-form production pipeline without storing a single API key or OAuth token on the machine:
+---
 
-1. **Locked Cast Bible on Persistent Disk** — Stores each persona's verbatim Character Passport, Rotating Wardrobe Closet, Personal Belongings Inventory, Voice Lock, and `episodes/LOG.md`.
-2. **Live Research + Semantic Continuity** — Queries **Exa** for live news/sources and **Pinecone** for prior episode memory (preventing duplicate topics and back-to-back framing repeats).
-3. **5-Beat Anti-Slop Scripting** — Calls **OpenRouter** through the Sprites Gateway to draft a tight 5-beat vlogger story, verbatim **Google Flow (`Omni 1.2 Flash`)** shot prompts, and hook-only social captions.
-4. **Heavy Linux Media Compute Inside the Sprite** —
-   - **Playwright + headless Chromium**: captures chrome-free live mobile documentary B-roll, renders transparent `1080×340` safe-zone kinetic caption PNGs, and renders `1080×1920` editorial covers (`cover-9x16.jpg`).
-   - **Deepgram Connector**: Linux-native **Nova-3** word-level ASR timestamps (tight silence trims, pause detection, zero-drift captions) + **Aura-2** TTS for rapid scratch/demo episodes.
-   - **FFmpeg**: sample-exact A/V crossfades, B-roll J/L-cut overlays, subtle `-36 dB` ambient room-tone bed, 2-pass broadcast `loudnorm` (`-14.5 LUFS`, `<= -1.0 dBTP`, `1080×1920` `30 fps`), measured `audio-check`, and `qa-beats.png` / `qa-phone-360.png` contact sheets.
-5. **Independent Vision QA + Zero-Secret Sync** — Reviews `qa-beats.png`, `cover-9x16.jpg`, and audio metrics via OpenRouter, creates a 1-second **Sprite Checkpoint**, upserts episode memory to **Pinecone**, commits logs via **GitHub**, exports finished bundles to **Box** (when connected), and connects to **Buffer** (`custom_api`).
+## Install with your agent
 
-## Architecture (Zero Secrets on Disk)
+Paste this prompt into **Claude Code**, **Codex**, **Gemini CLI**, or **Antigravity**. Your agent provisions the Fly.io Sprite, installs `ffmpeg` + Playwright Chromium, starts the persistent chat server, and gives you the 1-click Fly Connector links — **zero Docker required and zero API keys on the box** (follows [`AGENTS.md`](AGENTS.md)).
 
-Every external API call is discovered at runtime from `http://sprite.internal/v1/gateway/list` (Sprites 2 gateway) and proxied through Fly.io's control plane:
+```text
+Install and set up Deep Creator Sprite (https://github.com/hanhylee/deep-creator-sprite) on a Fly.io Sprite.
+Follow its AGENTS.md:
+1. Check `fly auth whoami` (ask me to run `fly auth login` if needed).
+2. Create and label the Sprite (`creator-agent`), install ffmpeg + Playwright Chromium + the app, and start the `studio` HTTP service on port 8080.
+3. Print the direct Fly.io Dashboard Connector setup links for Deepgram, Pinecone, Exa, GitHub, and OpenRouter (or let me sign into Claude Code / Codex / Gemini CLI inside the Sprite to use my existing subscription). Never put any key in chat, shell history, or files on the Sprite.
+4. Start `fly sprites proxy 8080` and tell me the local chat URL once `/api/health` returns 200.
+```
 
-| Connector | Role |
+## What it does
+
+Message your agent in Chat (no sprawling forms) and it runs the entire pro-vlogger 9:16 production loop persistently on your Fly Sprite:
+
+- **It builds your Cast Profile first.** Describe a persona in 1 sentence — the agent researches real local neighborhoods via **Exa**, authors a structured **Cast Bible** (`profile.json`, `passport.md`, `personality.md`, `voice-profile.json` with verbatim Identity Lock, Voice Lock, 6 weather-matched outfits, 8+ locked personal belongings, and anti-slop guardrails), and renders a visual **Profile Card** right inside the chat.
+- **It watches live weather & trends.** Checks live city weather (Open-Meteo), selects today's non-repeating outfit, queries **Exa** for real local receipts, and checks **Pinecone** episode memory so you never repeat a topic or framing.
+- **It shoots, masters, & QAs on the Sprite.** Captures chrome-free mobile **Playwright** B-roll, aligns word-level timestamps via **Deepgram Nova-3**, renders safe-zone kinetic captions + `1080×1920` editorial covers in headless **Chromium**, masters to **`-14.5 LUFS` / `<= -1.0 dBTP`** via **FFmpeg**, runs an independent **Vision QA** pass, and drops the playable 9:16 video right into chat.
+- **It replies in-character.** Uses the exact same Cast Profile + Pinecone episode memory to draft natural TikTok, Instagram, YouTube Shorts, and X replies.
+- **It repeats on schedule — and never publishes without you.** Set daily morning routines via **Fly Sprite Automations**; every video and draft waits for your explicit approval.
+- **Runs on your model choice.** Switch between **Claude Code**, **Codex**, **Gemini CLI** (all preinstalled on Fly Sprites — bring your own subscription!), or the zero-secret **OpenRouter Connector**.
+
+## Run it in one command
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/hanhylee/deep-creator-sprite/main/install.sh | sh
+```
+
+Or run inside an existing Sprite:
+
+```sh
+git clone https://github.com/hanhylee/deep-creator-sprite.git /home/sprite/app
+cd /home/sprite/app && chmod +x install.sh && ./install.sh
+```
+
+## Zero-Secret Architecture (Fly.io Sprites Connectors)
+
+Every external API call is discovered at runtime from `http://sprite.internal/v1/gateway/list` (Sprites 2). Raw credentials stay encrypted in Fly.io's control plane and never enter the Sprite filesystem or environment.
+
+| Connector | Purpose |
 | :--- | :--- |
-| **Deepgram** | `nova-3` word-level ASR timestamps + `aura-2` TTS scratch voiceover |
-| **Pinecone** | Semantic episode continuity memory & anti-repeat vector search |
-| **Exa** | Live topic research & verified documentary source URLs |
-| **OpenRouter** | 5-beat vlogger scripting, hook captions, & Vision QA anomaly review |
-| **GitHub** | Authenticated Cast Bible & episode production log sync |
-| **Box** *(optional)* | Automatic upload of `final.mp4`, `cover-9x16.jpg`, `qa-beats.png`, `REVIEW.md` |
-| **Buffer** *(custom_api, optional)* | Multi-channel social draft staging |
+| **Deepgram** | Linux-native `nova-3` word-level ASR timestamps + `aura-2` TTS scratch voiceovers |
+| **Pinecone** | Semantic episode continuity memory & anti-repeat recall (`llama-text-embed-v2`) |
+| **Exa** | Live local news, neighborhood research, & documentary source URLs |
+| **OpenRouter** *(or preinstalled Claude/Codex/Gemini CLI)* | Conversational agent loop, Cast Bible authoring, 5-beat scripting, Vision QA |
+| **GitHub** | Authenticated Cast Bible & `LOG.md` sync |
+| **Box** *(optional)* | Auto-uploads finished `final.mp4`, `cover-9x16.jpg`, `qa-beats.png`, and `REVIEW.md` |
+| **Buffer** *(`custom_api`, optional)* | Multi-platform draft staging |
 
-## Quickstart on Fly.io Sprites
+## Built for Fly.io Hack-mas 2026
 
-```bash
-# 1. Create and label your Sprite
-fly sprites create -o <your-org> deep-creator-sprite
-fly sprites labels add -o <your-org> creator-agent deep-creator-sprite
-
-# 2. Enable Sprites Connectors in Fly.io Dashboard → Sprites → Connectors
-#    Grant access to label `creator-agent` for:
-#    OpenRouter, Exa, Deepgram, Pinecone, GitHub (+ optional Box / Buffer)
-
-# 3. Bootstrap ffmpeg + Playwright Chromium inside the Sprite
-fly sprites exec -s deep-creator-sprite -- bash -c '
-  sudo apt-get update && sudo apt-get install -y ffmpeg fonts-liberation fonts-dejavu-core fonts-noto-color-emoji &&
-  mkdir -p /home/sprite/app && cd /home/sprite/app &&
-  bun install && npx playwright install chromium && sudo npx playwright install-deps chromium
-'
-
-# 4. Run the Studio Web UI as a persistent Sprite HTTP service on port 8080
-fly sprites exec -s deep-creator-sprite -- \
-  sprite-env services create studio --cmd /opt/s2-default/bin/bun --args run,src/server/index.ts --dir /home/sprite/app --http-port 8080
-```
-
-## CLI Usage (Inside the Sprite)
-
-```bash
-bun run cli status
-bun run cli pitch --persona sample-creator --topic "Why Fly.io Sprites beat plain containers for personal agents"
-bun run cli produce-demo --persona sample-creator --topic "Why Fly.io Sprites beat plain containers for personal agents"
-bun run cli assemble --persona sample-creator --slug 2026-12-26-my-episode
-```
-
-## License
-
-MIT
+MIT License.
