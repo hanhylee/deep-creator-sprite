@@ -28,7 +28,9 @@ import {
   getTenantJob,
   listTenantJobs,
   runContractorTurn,
+  startDeliverableProduction,
 } from "../contractor/engine.ts";
+import { queryEpisodeMemory } from "../connectors/services.ts";
 import { handleMcpRequest } from "../mcp/server.ts";
 import { runProc } from "../media/assembler.ts";
 import {
@@ -552,7 +554,19 @@ export async function handleRequest(req: Request): Promise<Response> {
       }
 
       if (pathname === "/api/tenant/talking-points" && req.method === "GET") {
-        return json({ talkingPoints: store.listTalkingPoints(50) });
+        const includeSuperseded = url.searchParams.get("includeSuperseded") === "1";
+        return json({ talkingPoints: store.listTalkingPoints(50, includeSuperseded) });
+      }
+
+      if (pathname === "/api/tenant/pinecone-search" && req.method === "GET") {
+        const q = (url.searchParams.get("q") || "").trim();
+        if (!q) return json({ error: "q query parameter is required" }, 400);
+        const recall = await queryEpisodeMemory(store.pineconeNamespace, q, 5);
+        return json({
+          customerId: store.customerId,
+          pineconeNamespace: store.pineconeNamespace,
+          ...recall,
+        });
       }
 
       if (pathname === "/api/tenant/talking-points" && req.method === "POST") {
@@ -599,14 +613,17 @@ export async function handleRequest(req: Request): Promise<Response> {
           return json({ error: "Valid quote status is required" }, 400);
         }
         try {
-          const quote = store.transitionQuoteStatus(qid, body.status, body.notes);
+          const quote = store.transitionQuoteStatus(qid, body.status, {
+            notes: body.notes,
+            actorEmail: auth.email,
+          });
           if (store.getThread(quote.threadId)) {
             store.appendMessage({
               threadId: quote.threadId,
               role: "assistant",
               content:
                 quote.status === "accepted"
-                  ? `Locked in! Quote "${quote.title}" ($${quote.totalUsd} USD, ${quote.usageRightsTerm}) is officially accepted — whenever you're ready, tell me which angle you want me to shoot first and I'll roll.`
+                  ? `Locked in! Quote "${quote.title}" ($${quote.totalUsd} USD, ${quote.usageRightsTerm}) is officially accepted by ${auth.email}. Next step: lock the creative brief card (or ask me to pitch one) and I'll roll production.`
                   : `Updated quote "${quote.title}" to **${quote.status}**${body.notes ? ` (${body.notes})` : ""}.`,
               cards: [{ type: "quote_card", data: quote as unknown as Record<string, unknown> }],
             });
@@ -641,15 +658,78 @@ export async function handleRequest(req: Request): Promise<Response> {
           return json({ error: "Valid deliverable status is required" }, 400);
         }
         try {
-          const deliverable = store.transitionDeliverableStatus(
-            did,
-            body.status,
-            body.revisionNotes,
-          );
+          const deliverable = store.transitionDeliverableStatus(did, body.status, {
+            revisionNotes: body.revisionNotes,
+          });
+          if (store.getThread(deliverable.threadId)) {
+            const label =
+              deliverable.status === "brief_locked"
+                ? `Brief locked for "${deliverable.title}" (${deliverable.minDurationSec}-${deliverable.maxDurationSec}s window). Hit **Start Production** whenever you want me to capture live receipts and cut v${deliverable.version}.`
+                : deliverable.status === "revision_requested"
+                  ? `Got your revision notes for "${deliverable.title}" v${deliverable.version}: "${deliverable.revisionNotes}". Ready to cut v${deliverable.version + 1} whenever you trigger Re-render.`
+                  : deliverable.status === "approved"
+                    ? `Deliverable "${deliverable.title}" (v${deliverable.version}) is officially **approved**! Thanks for working together.`
+                    : `Deliverable "${deliverable.title}" moved to ${deliverable.status}.`;
+            store.appendMessage({
+              threadId: deliverable.threadId,
+              role: "assistant",
+              content: label,
+              cards: [{ type: "brief_card", data: deliverable as unknown as Record<string, unknown> }],
+            });
+          }
           return json({ ok: true, deliverable });
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
-          return json({ error: msg }, msg.includes("not found") ? 404 : 409);
+          const code = msg.includes("not found")
+            ? 404
+            : msg.includes("Revision notes are required")
+              ? 400
+              : 409;
+          return json({ error: msg }, code);
+        }
+      }
+
+      const delProdMatch = pathname.match(/^\/api\/tenant\/deliverables\/([^/]+)\/produce$/);
+      if (delProdMatch && req.method === "POST") {
+        const did = safeSegment(delProdMatch[1]);
+        const body = (await req.json().catch(() => ({}))) as {
+          revisionNotes?: string;
+        };
+        try {
+          const started = await startDeliverableProduction({
+            auth,
+            deliverableId: did,
+            revisionNotesOverride: body.revisionNotes,
+          });
+          if (store.getThread(started.deliverable.threadId)) {
+            store.appendMessage({
+              threadId: started.deliverable.threadId,
+              role: "assistant",
+              content: `Started editorial render v${started.deliverable.version} for "${started.deliverable.title}" (${started.deliverable.minDurationSec}-${started.deliverable.maxDurationSec}s window, quote ${started.deliverable.quoteId}).`,
+              cards: [
+                {
+                  type: "deliverable_job",
+                  data: {
+                    jobId: started.job.id,
+                    deliverableId: started.deliverable.id,
+                    version: started.deliverable.version,
+                    episodeSlug: started.deliverable.episodeSlug,
+                    title: started.deliverable.title,
+                    outfit: started.deliverable.outfit,
+                  },
+                },
+              ],
+            });
+          }
+          return json({ ok: true, ...started }, 202);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const code = msg.includes("not found")
+            ? 404
+            : msg.includes("Only public HTTPS") || msg.includes("Blocked")
+              ? 400
+              : 409;
+          return json({ error: msg }, code);
         }
       }
 

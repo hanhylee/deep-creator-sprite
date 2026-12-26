@@ -322,9 +322,182 @@ export async function captureWebBroll(params: {
   }
 }
 
+export interface MultiSectionWebCapture {
+  url: string;
+  pageTitle: string;
+  sections: Array<{
+    filename: string;
+    path: string;
+    scrollLabel: string;
+  }>;
+  visibleHeadings: string[];
+  visibleExcerpt: string;
+}
+
 /**
- * Render a stylized 1080x1920 vertical scene frame for scratch/demo A-roll beats
- * when running end-to-end without uploading external Google Flow / Veo clips.
+ * Capture 2-3 chrome-free 9:16 documentary mobile screenshots across scroll sections
+ * of a verified public HTTPS URL AND extract real visible page text so every spoken claim
+ * is grounded in observed on-screen evidence.
+ */
+export async function captureMultiSectionWebBroll(params: {
+  url: string;
+  outDir: string;
+  maxSections?: number;
+}): Promise<MultiSectionWebCapture> {
+  const safeUrl = await assertSafePublicUrl(params.url);
+  await fs.mkdir(params.outDir, { recursive: true });
+
+  const browser = await (await getChromium()).launch({ headless: true });
+  try {
+    const context = await browser.newContext({
+      viewport: { width: 540, height: 960 },
+      deviceScaleFactor: 2,
+      userAgent:
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
+    });
+    const page = await context.newPage();
+    await page.route("**/*", async (route) => {
+      try {
+        const reqUrl = new URL(route.request().url());
+        if (
+          (reqUrl.protocol !== "https:" && reqUrl.protocol !== "http:") ||
+          isBlockedHostname(reqUrl.hostname)
+        ) {
+          return route.abort("blockedbyclient");
+        }
+        return route.continue();
+      } catch {
+        return route.abort("blockedbyclient");
+      }
+    });
+    await page.goto(safeUrl.toString(), {
+      waitUntil: "domcontentloaded",
+      timeout: 22_000,
+    });
+    await assertSafePublicUrl(page.url());
+    await page.waitForTimeout(1200);
+    await page.addStyleTag({
+      content: `
+        header, nav, footer, [role="banner"], [role="navigation"], [role="contentinfo"],
+        .cookie-banner, #cookie-banner, .navbar, .site-header, .site-footer {
+          display: none !important;
+        }
+        body { padding-top: 24px !important; }
+      `,
+    });
+
+    const pageTitle = await page.title();
+    const extracted = await page.evaluate(() => {
+      const headings = Array.from(document.querySelectorAll("h1, h2, h3"))
+        .map((el) => (el.textContent || "").replace(/\s+/g, " ").trim())
+        .filter((t) => t.length >= 4 && t.length <= 140)
+        .slice(0, 12);
+      const bodyText = (document.body?.innerText || "")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 2600);
+      const scrollHeight = Math.max(
+        document.body?.scrollHeight || 960,
+        document.documentElement?.scrollHeight || 960,
+      );
+      return { headings, bodyText, scrollHeight };
+    });
+
+    const want = Math.min(3, Math.max(1, params.maxSections ?? 3));
+    const maxScroll = Math.max(0, extracted.scrollHeight - 960);
+    const ratios =
+      maxScroll < 300
+        ? [0]
+        : want === 2
+          ? [0, 0.45]
+          : [0, 0.34, 0.68];
+
+    const labels = ["hero-top", "mid-details", "lower-proof"];
+    const sections: MultiSectionWebCapture["sections"] = [];
+    for (let i = 0; i < ratios.length; i++) {
+      const y = Math.round(maxScroll * ratios[i]);
+      await page.evaluate((topY) => window.scrollTo(0, topY), y);
+      await page.waitForTimeout(350);
+      const filename = `broll-${String(i + 1).padStart(2, "0")}-${labels[i] || "view"}.png`;
+      const outPath = path.join(params.outDir, filename);
+      await page.screenshot({ path: outPath, fullPage: false });
+      sections.push({
+        filename,
+        path: outPath,
+        scrollLabel: labels[i] || `section-${i + 1}`,
+      });
+    }
+
+    return {
+      url: page.url(),
+      pageTitle,
+      sections,
+      visibleHeadings: extracted.headings,
+      visibleExcerpt: extracted.bodyText,
+    };
+  } finally {
+    await browser.close();
+  }
+}
+
+/**
+ * Render a clean, consumer-facing 1080x1920 9:16 editorial visual frame using
+ * real full-bleed creator photography (ZERO internal storyboard cards, ZERO "Wardrobe Lock",
+ * ZERO beat badges, ZERO developer metadata!).
+ */
+export async function renderEditorialPortraitFrame(params: {
+  outPngPath: string;
+  photoPath: string;
+  objectPositionY?: string;
+  zoomScale?: number;
+}): Promise<string> {
+  const bytes = await fs.readFile(params.photoPath);
+  const ext = path.extname(params.photoPath).toLowerCase().replace(".", "");
+  const mime = ext === "png" ? "image/png" : ext === "webp" ? "image/webp" : "image/jpeg";
+  const dataUri = `data:${mime};base64,${bytes.toString("base64")}`;
+  const posY = params.objectPositionY || "18%";
+  const scale = params.zoomScale ?? 1.02;
+
+  const browser = await (await getChromium()).launch({ headless: true });
+  try {
+    const context = await browser.newContext({
+      viewport: { width: 1080, height: 1920 },
+      deviceScaleFactor: 1,
+    });
+    const page = await context.newPage();
+    await page.setContent(`<!doctype html>
+<html><head><meta charset="utf-8" /><style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1080px; height: 1920px; overflow: hidden; background: #0b0d12; position: relative; }
+  img.hero {
+    position: absolute; inset: 0; width: 1080px; height: 1920px;
+    object-fit: cover; object-position: center ${escapeHtml(posY)};
+    transform: scale(${scale});
+  }
+  .vignette {
+    position: absolute; inset: 0;
+    background: linear-gradient(
+      to bottom,
+      rgba(0,0,0,0.06) 0%,
+      rgba(0,0,0,0.0) 58%,
+      rgba(0,0,0,0.34) 100%
+    );
+  }
+</style></head>
+<body>
+  <img class="hero" src="${dataUri}" />
+  <div class="vignette"></div>
+</body></html>`);
+    await fs.mkdir(path.dirname(params.outPngPath), { recursive: true });
+    await page.screenshot({ path: params.outPngPath });
+    return params.outPngPath;
+  } finally {
+    await browser.close();
+  }
+}
+
+/**
+ * Render a stylized 1080x1920 vertical scene frame for internal storyboard previews only.
  */
 export async function renderBeatCardFrame(params: {
   outPngPath: string;

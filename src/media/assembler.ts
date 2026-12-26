@@ -358,6 +358,7 @@ export async function buildScratchClipFromAudio(
   const frames = Math.max(15, Math.round((dur + 0.12) * 30));
   const vf = `scale=1080:1920:force_original_aspect_ratio=increase:flags=lanczos,crop=1080:1920,zoompan=z='1.0+0.025*on/${frames}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${frames}:s=1080x1920:fps=30,format=yuv420p`;
   await fs.mkdir(path.dirname(outMp4Path), { recursive: true });
+  // Gently tighten internal pauses >0.42s so TTS never leaves >0.6s dead silences
   await execOrThrow("ffmpeg", [
     "-y",
     "-loop",
@@ -368,6 +369,8 @@ export async function buildScratchClipFromAudio(
     audioWavPath,
     "-vf",
     vf,
+    "-af",
+    "silenceremove=stop_periods=-1:stop_duration=0.42:stop_threshold=-45dB",
     "-c:v",
     "libx264",
     "-preset",
@@ -478,16 +481,27 @@ export async function runAudioCheck(mediaPath: string): Promise<AudioCheckReport
 export async function renderQaSheets(
   videoPath: string,
   outDir: string,
+  extraTimestampsSec: number[] = [],
 ): Promise<{ beats: string; phone_360: string }> {
   await fs.mkdir(outDir, { recursive: true });
   const duration = await probeDuration(videoPath);
-  const fracs = [0.08, 0.22, 0.38, 0.54, 0.72, 0.9];
+  // Build 6 sorted timestamps that always include B-roll midpoints when present
+  const baseFracs = [0.06, 0.22, 0.4, 0.58, 0.76, 0.92];
+  const sampled = baseFracs.map((f) =>
+    Math.min(Math.max(0.1, duration * f), Math.max(0.1, duration - 0.08)),
+  );
+  const validExtras = extraTimestampsSec
+    .filter((t) => t > 0.2 && t < duration - 0.2)
+    .slice(0, 2);
+  if (validExtras.length >= 1) sampled[2] = validExtras[0];
+  if (validExtras.length >= 2) sampled[3] = validExtras[1];
+  sampled.sort((a, b) => a - b);
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "qa_sheets_"));
 
   try {
-    for (let i = 0; i < fracs.length; i++) {
+    for (let i = 0; i < sampled.length; i++) {
       const ts = Math.min(
-        Math.max(0, duration * fracs[i]),
+        Math.max(0, sampled[i]),
         Math.max(0, duration - 0.04),
       );
       const beatPng = path.join(
@@ -966,7 +980,8 @@ export async function assembleEpisode(
     }
 
     const audioCheck = await runAudioCheck(finalMp4);
-    const qaSheets = await renderQaSheets(finalMp4, qaDir);
+    const brollMidpoints = overlays.map((o) => (o.start + o.end) / 2);
+    const qaSheets = await renderQaSheets(finalMp4, qaDir, brollMidpoints);
 
     return {
       finalMp4,

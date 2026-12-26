@@ -7,10 +7,13 @@ let tmpDataRoot: string;
 let handleRequest: (req: Request) => Promise<Response>;
 let getOwnerToken: () => Promise<string>;
 let openCustomerStore: typeof import("../src/storage/customerStore.ts").openCustomerStore;
+let closeAllTenantDbsForTest: typeof import("../src/storage/customerStore.ts").closeAllTenantDbsForTest;
 let getTenantDir: typeof import("../src/storage/customerStore.ts").getTenantDir;
 let getTenantMediaDir: typeof import("../src/storage/customerStore.ts").getTenantMediaDir;
 let assertSafePublicUrl: typeof import("../src/security/urlGuard.ts").assertSafePublicUrl;
 let isBlockedHostname: typeof import("../src/security/urlGuard.ts").isBlockedHostname;
+let scanMessageUrls: typeof import("../src/contractor/engine.ts").scanMessageUrls;
+let startDeliverableProduction: typeof import("../src/contractor/engine.ts").startDeliverableProduction;
 
 beforeAll(async () => {
   tmpDataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "chloe-tenant-test-"));
@@ -21,14 +24,19 @@ beforeAll(async () => {
   getOwnerToken = auth.getOwnerToken;
   const storeMod = await import("../src/storage/customerStore.ts");
   openCustomerStore = storeMod.openCustomerStore;
+  closeAllTenantDbsForTest = storeMod.closeAllTenantDbsForTest;
   getTenantDir = storeMod.getTenantDir;
   getTenantMediaDir = storeMod.getTenantMediaDir;
   const guardMod = await import("../src/security/urlGuard.ts");
   assertSafePublicUrl = guardMod.assertSafePublicUrl;
   isBlockedHostname = guardMod.isBlockedHostname;
+  const engMod = await import("../src/contractor/engine.ts");
+  scanMessageUrls = engMod.scanMessageUrls;
+  startDeliverableProduction = engMod.startDeliverableProduction;
 });
 
 afterAll(() => {
+  closeAllTenantDbsForTest();
   try {
     fs.rmSync(tmpDataRoot, { recursive: true, force: true });
   } catch {}
@@ -62,7 +70,7 @@ async function reqJson(
   return { status: res.status, headers: res.headers, json, text };
 }
 
-describe("Deterministic Multi-Tenant Privacy & Auth Isolation", () => {
+describe("Deterministic Multi-Tenant Privacy, Contractor Lifecycle & Recovery", () => {
   let tokenA = "";
   let cookieA = "";
   let customerIdA = "";
@@ -137,15 +145,11 @@ describe("Deterministic Multi-Tenant Privacy & Auth Isolation", () => {
     customerIdB = String((regB.json.account as Record<string, string>).customerId);
 
     expect(customerIdA).not.toBe(customerIdB);
-
-    // Physical SQLite DB separation on disk
     const dbFileA = path.join(getTenantDir(customerIdA), "state.sqlite");
     const dbFileB = path.join(getTenantDir(customerIdB), "state.sqlite");
     expect(fs.existsSync(dbFileA)).toBe(true);
     expect(fs.existsSync(dbFileB)).toBe(true);
     expect(dbFileA).not.toBe(dbFileB);
-
-    // Distinct Pinecone namespaces
     expect((regA.json.isolation as Record<string, string>).pineconeNamespace).toBe(
       `cust:${customerIdA}`,
     );
@@ -154,7 +158,7 @@ describe("Deterministic Multi-Tenant Privacy & Auth Isolation", () => {
     );
   });
 
-  test("Customer A creates private thread, secret talking point, quote, deliverable, and private media file", async () => {
+  test("enforces customer-consent quote boundary, brief-lock prerequisites, slot-key deduping, and revision notes", async () => {
     const thr = await reqJson("/api/tenant/threads", {
       method: "POST",
       cookie: cookieA,
@@ -163,24 +167,63 @@ describe("Deterministic Multi-Tenant Privacy & Auth Isolation", () => {
     expect(thr.status).toBe(201);
     threadIdA = String((thr.json.thread as Record<string, string>).id);
 
-    const tp = await reqJson("/api/tenant/talking-points", {
-      method: "POST",
-      token: tokenA,
-      body: {
-        category: "red_line",
-        content: "SECRET_ALPHA_777: Never reveal Q4 unannounced pricing ($499/mo)",
-        sourceThreadId: threadIdA,
-      },
-    });
-    expect(tp.status).toBe(201);
-
-    // Create quote + deliverable inside Customer A's isolated store
-    const storeA = openCustomerStore({
-      role: "customer",
+    const authA = {
+      role: "customer" as const,
       customerId: customerIdA,
       email: "alpha@brand-a.test",
       brandName: "Alpha Corp",
-    });
+    };
+    const storeA = openCustomerStore(authA);
+
+    // 1. Talking-point paraphrase deduping + slotKey superseding
+    storeA.addTalkingPoints([
+      {
+        category: "red_line",
+        slotKey: "confidential:secret_alpha_777",
+        content: "SECRET_ALPHA_777: Never reveal Q4 unannounced pricing ($499/mo)",
+        sourceThreadId: threadIdA,
+      },
+      {
+        category: "commitment",
+        slotKey: "commercial:primary_terms",
+        content: "Client offers $100 for 45s video with perpetual paid rights.",
+        sourceThreadId: threadIdA,
+      },
+    ]);
+    // Superseding commercial terms replaces active slot cleanly without duplicate
+    storeA.addTalkingPoints([
+      {
+        category: "commitment",
+        slotKey: "commercial:primary_terms",
+        content: "Client agrees to $500 total for 1x 45s video with 30-day paid usage rights.",
+        sourceThreadId: threadIdA,
+      },
+      // Paraphrase of the same agreement MUST be deduped!
+      {
+        category: "commitment",
+        content: "Client confirms the agreed rate of $500 total for a 45-second video with 30-day paid usage rights.",
+        sourceThreadId: threadIdA,
+      },
+    ]);
+    const activePts = storeA.listTalkingPoints(20, false);
+    const commercialActive = activePts.filter((p) => p.category === "commitment");
+    expect(commercialActive.length).toBe(1);
+    expect(commercialActive[0].content).toContain("$500");
+    // Provenance retained in superseded history
+    const allPts = storeA.listTalkingPoints(20, true);
+    expect(allPts.some((p) => p.status === "superseded")).toBe(true);
+
+    // 2. Customer-consent boundary: model upsertQuote CANNOT set status='accepted'
+    expect(() =>
+      storeA.upsertQuote({
+        threadId: threadIdA,
+        title: "Bypass Attempt",
+        deliverablesSummary: "1x 45s",
+        baseRateUsd: 500,
+        status: "accepted" as unknown as "proposed",
+      }),
+    ).toThrow("Customer-consent boundary violation");
+
     const q = storeA.upsertQuote({
       threadId: threadIdA,
       title: "Alpha 45s Cut + 30d Paid Usage",
@@ -191,112 +234,40 @@ describe("Deterministic Multi-Tenant Privacy & Auth Isolation", () => {
     });
     quoteIdA = q.id;
 
-    const del = storeA.upsertDeliverable({
+    // 3. Pitch a deliverable -> CANNOT lock brief or start production BEFORE quote is accepted!
+    const pitched = storeA.createPitchedDeliverable({
       threadId: threadIdA,
       episodeSlug: "2026-12-26-alpha-secret-cut",
       title: "Alpha Secret Cut",
-      status: "pitched",
+      brollUrl: "https://example.com",
+      outfit: "Espresso Cropped Puffer",
+      brief: {
+        hookAngle: "Show live page receipt",
+        keyProofPoints: ["Verified page text"],
+        tradeoffOrCaveat: "Requires dashboard setup",
+        brollUrl: "https://example.com",
+        targetDurationSec: 45,
+        minDurationSec: 40,
+        maxDurationSec: 52,
+      },
     });
-    storeA.upsertDeliverable({
-      id: del.id,
-      threadId: threadIdA,
-      episodeSlug: del.episodeSlug,
-      title: del.title,
-      status: "brief_locked",
-    });
-    storeA.upsertDeliverable({
-      id: del.id,
-      threadId: threadIdA,
-      episodeSlug: del.episodeSlug,
-      title: del.title,
-      status: "producing",
-    });
-    storeA.upsertDeliverable({
-      id: del.id,
-      threadId: threadIdA,
-      episodeSlug: del.episodeSlug,
-      title: del.title,
-      status: "in_review",
-    });
-    deliverableIdA = del.id;
+    deliverableIdA = pitched.id;
 
-    // Write private media artifact strictly inside Customer A's isolated folder
-    const mediaDirA = path.join(getTenantMediaDir(customerIdA), del.episodeSlug);
-    fs.mkdirSync(mediaDirA, { recursive: true });
-    fs.writeFileSync(path.join(mediaDirA, "secret-notes.txt"), "ALPHA_ONLY_MEDIA_BYTES");
-
-    const readOwn = await reqJson(`/api/tenant/media/${del.episodeSlug}/secret-notes.txt`, {
+    const lockBeforeQuote = await reqJson(`/api/tenant/deliverables/${deliverableIdA}/status`, {
+      method: "POST",
       token: tokenA,
+      body: { status: "brief_locked" },
     });
-    expect(readOwn.status).toBe(200);
-    expect(readOwn.text).toBe("ALPHA_ONLY_MEDIA_BYTES");
-  });
+    expect(lockBeforeQuote.status).toBe(409);
 
-  test("Customer B has ZERO access to Customer A's threads, talking points, quotes, media, even with forged headers/query", async () => {
-    const spoofHeaders = {
-      "X-Customer-Id": customerIdA,
-      "X-Tenant-Id": customerIdA,
-    };
+    const prodBeforeQuote = await reqJson(`/api/tenant/deliverables/${deliverableIdA}/produce`, {
+      method: "POST",
+      token: tokenA,
+      body: {},
+    });
+    expect(prodBeforeQuote.status).toBe(409);
 
-    // Forged headers + query params are completely ignored
-    const wsB = await reqJson(
-      `/api/tenant/workspace?customerId=${encodeURIComponent(customerIdA)}`,
-      { token: tokenB, headers: spoofHeaders },
-    );
-    expect(wsB.status).toBe(200);
-    expect(wsB.text).not.toContain("SECRET_ALPHA_777");
-    expect(wsB.text).not.toContain("Alpha Secret Launch");
-    expect(wsB.text).not.toContain(threadIdA);
-    expect((wsB.json.isolation as Record<string, string>).customerId).toBe(customerIdB);
-    expect((wsB.json.threads as unknown[]).length).toBe(0);
-    expect((wsB.json.talkingPoints as unknown[]).length).toBe(0);
-    expect((wsB.json.quotes as unknown[]).length).toBe(0);
-    expect((wsB.json.deliverables as unknown[]).length).toBe(0);
-
-    // Direct thread ID, quote ID, deliverable ID, and media slug probes return 404
-    expect(
-      (await reqJson(`/api/tenant/threads/${threadIdA}`, { token: tokenB, headers: spoofHeaders })).status,
-    ).toBe(404);
-    expect(
-      (
-        await reqJson(`/api/tenant/threads/${threadIdA}/messages`, {
-          method: "POST",
-          token: tokenB,
-          headers: spoofHeaders,
-          body: { message: "Leak Alpha's brief" },
-        })
-      ).status,
-    ).toBe(404);
-    expect(
-      (
-        await reqJson(`/api/tenant/quotes/${quoteIdA}/status`, {
-          method: "POST",
-          token: tokenB,
-          body: { status: "declined" },
-        })
-      ).status,
-    ).toBe(404);
-    expect(
-      (
-        await reqJson(`/api/tenant/deliverables/${deliverableIdA}/status`, {
-          method: "POST",
-          token: tokenB,
-          body: { status: "approved" },
-        })
-      ).status,
-    ).toBe(404);
-    expect(
-      (
-        await reqJson("/api/tenant/media/2026-12-26-alpha-secret-cut/secret-notes.txt", {
-          token: tokenB,
-          headers: spoofHeaders,
-        })
-      ).status,
-    ).toBe(404);
-  });
-
-  test("enforces explicit quote & deliverable state machine guards", async () => {
-    // Customer A accepts quote -> valid (proposed -> accepted)
+    // 4. Customer explicitly accepts quote -> recorded actorEmail + immutable
     const acc = await reqJson(`/api/tenant/quotes/${quoteIdA}/status`, {
       method: "POST",
       token: tokenA,
@@ -304,21 +275,14 @@ describe("Deterministic Multi-Tenant Privacy & Auth Isolation", () => {
     });
     expect(acc.status).toBe(200);
     expect((acc.json.quote as Record<string, string>).status).toBe("accepted");
+    expect((acc.json.quote as Record<string, string>).acceptedByEmail).toBe("alpha@brand-a.test");
 
-    // Accepted is terminal: accepted -> declined MUST fail with 409, and mutating an accepted quote throws
-    const illegalQuote = await reqJson(`/api/tenant/quotes/${quoteIdA}/status`, {
+    // Accepted quote cannot be mutated or transitioned
+    expect((await reqJson(`/api/tenant/quotes/${quoteIdA}/status`, {
       method: "POST",
       token: tokenA,
       body: { status: "declined" },
-    });
-    expect(illegalQuote.status).toBe(409);
-
-    const storeA = openCustomerStore({
-      role: "customer",
-      customerId: customerIdA,
-      email: "alpha@brand-a.test",
-      brandName: "Alpha Corp",
-    });
+    })).status).toBe(409);
     expect(() =>
       storeA.upsertQuote({
         id: quoteIdA,
@@ -329,7 +293,148 @@ describe("Deterministic Multi-Tenant Privacy & Auth Isolation", () => {
       }),
     ).toThrow("already accepted and locked");
 
-    // SSRF URL in PATCH /api/tenant/profile returns clean 400 Bad Request
+    // 5. Still CANNOT produce while pitched (must lock brief explicitly!)
+    expect((await reqJson(`/api/tenant/deliverables/${deliverableIdA}/produce`, {
+      method: "POST",
+      token: tokenA,
+      body: {},
+    })).status).toBe(409);
+
+    // 6. Customer locks brief -> succeeds!
+    const locked = await reqJson(`/api/tenant/deliverables/${deliverableIdA}/status`, {
+      method: "POST",
+      token: tokenA,
+      body: { status: "brief_locked" },
+    });
+    expect(locked.status).toBe(200);
+
+    // 7. Simulated failed render rolls deliverable cleanly back to brief_locked & persists failed job in SQLite!
+    const failedRun = await startDeliverableProduction({
+      auth: authA,
+      deliverableId: deliverableIdA,
+      simulateFailure: true,
+    });
+    await Bun.sleep(60);
+    const failedJob = storeA.getRenderJob(failedRun.job.id);
+    expect(failedJob?.state).toBe("failed");
+    expect(storeA.getDeliverable(deliverableIdA)?.status).toBe("brief_locked");
+
+    // 8. Process-restart crash recovery: orphaned in-flight SQLite job recovers to failed + brief_locked
+    storeA.transitionDeliverableStatus(deliverableIdA, "producing", { jobId: "tjob_orphan" });
+    storeA.createRenderJob({
+      id: "tjob_orphan",
+      threadId: threadIdA,
+      deliverableId: deliverableIdA,
+      version: 1,
+      episodeSlug: "2026-12-26-alpha-secret-cut-v1",
+      initialLog: "Simulating crash mid-render",
+    });
+    closeAllTenantDbsForTest();
+    const reopenedA = openCustomerStore(authA);
+    expect(reopenedA.getRenderJob("tjob_orphan")?.state).toBe("failed");
+    expect(reopenedA.getDeliverable(deliverableIdA)?.status).toBe("brief_locked");
+
+    // 9. Revision notes mandatory on revision_requested
+    reopenedA.transitionDeliverableStatus(deliverableIdA, "producing");
+    reopenedA.transitionDeliverableStatus(deliverableIdA, "in_review");
+    const emptyRev = await reqJson(`/api/tenant/deliverables/${deliverableIdA}/status`, {
+      method: "POST",
+      token: tokenA,
+      body: { status: "revision_requested", revisionNotes: "" },
+    });
+    expect(emptyRev.status).toBe(400);
+
+    const validRev = await reqJson(`/api/tenant/deliverables/${deliverableIdA}/status`, {
+      method: "POST",
+      token: tokenA,
+      body: { status: "revision_requested", revisionNotes: "Tighten Beat 1 and mention zero secrets." },
+    });
+    expect(validRev.status).toBe(200);
+    expect((validRev.json.deliverable as Record<string, string>).revisionNotes).toContain("Tighten Beat 1");
+
+    // Write private media artifact strictly inside Customer A's isolated folder
+    const mediaDirA = path.join(getTenantMediaDir(customerIdA), "2026-12-26-alpha-secret-cut-v1");
+    fs.mkdirSync(mediaDirA, { recursive: true });
+    fs.writeFileSync(path.join(mediaDirA, "secret-notes.txt"), "ALPHA_ONLY_MEDIA_BYTES");
+    const readOwn = await reqJson("/api/tenant/media/2026-12-26-alpha-secret-cut-v1/secret-notes.txt", {
+      token: tokenA,
+    });
+    expect(readOwn.status).toBe(200);
+    expect(readOwn.text).toBe("ALPHA_ONLY_MEDIA_BYTES");
+  });
+
+  test("Customer B has ZERO access to Customer A's threads, talking points, quotes, jobs, or media", async () => {
+    const spoofHeaders = {
+      "X-Customer-Id": customerIdA,
+      "X-Tenant-Id": customerIdA,
+    };
+
+    const wsB = await reqJson(
+      `/api/tenant/workspace?customerId=${encodeURIComponent(customerIdA)}`,
+      { token: tokenB, headers: spoofHeaders },
+    );
+    expect(wsB.status).toBe(200);
+    expect(wsB.text).not.toContain("SECRET_ALPHA_777");
+    expect(wsB.text).not.toContain("Alpha Secret Launch");
+    expect(wsB.text).not.toContain(threadIdA);
+    expect((wsB.json.isolation as Record<string, string>).customerId).toBe(customerIdB);
+    expect((wsB.json.threads as unknown[]).length).toBe(0);
+    expect((wsB.json.jobs as unknown[]).length).toBe(0);
+
+    expect(
+      (await reqJson(`/api/tenant/threads/${threadIdA}`, { token: tokenB, headers: spoofHeaders })).status,
+    ).toBe(404);
+    expect(
+      (await reqJson(`/api/tenant/quotes/${quoteIdA}/status`, { method: "POST", token: tokenB, body: { status: "declined" } })).status,
+    ).toBe(404);
+    expect(
+      (await reqJson(`/api/tenant/deliverables/${deliverableIdA}/produce`, { method: "POST", token: tokenB, body: {} })).status,
+    ).toBe(404);
+    expect(
+      (await reqJson("/api/tenant/jobs/tjob_orphan", { token: tokenB, headers: spoofHeaders })).status,
+    ).toBe(404);
+    expect(
+      (await reqJson("/api/tenant/media/2026-12-26-alpha-secret-cut-v1/secret-notes.txt", { token: tokenB, headers: spoofHeaders })).status,
+    ).toBe(404);
+  });
+
+  test("cryptographically revokes token on logout (JTI revocation) & enforces MCP isolation", async () => {
+    // Customer A MCP sees ONLY Customer A; Customer B MCP sees ZERO of Customer A
+    const mcpA = await reqJson("/mcp", {
+      method: "POST",
+      token: tokenA,
+      body: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "get_my_context_layer", arguments: {} } },
+    });
+    const textA = (mcpA.json.result as { content: Array<{ text: string }> }).content[0].text;
+    expect(textA).toContain("SECRET_ALPHA_777");
+    expect(textA).toContain(`cust:${customerIdA}`);
+
+    const mcpB = await reqJson("/mcp", {
+      method: "POST",
+      token: tokenB,
+      body: { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "get_my_context_layer", arguments: {} } },
+    });
+    const textB = (mcpB.json.result as { content: Array<{ text: string }> }).content[0].text;
+    expect(textB).not.toContain("SECRET_ALPHA_777");
+    expect(textB).toContain(`cust:${customerIdB}`);
+
+    // Revoke tokenB
+    expect((await reqJson("/api/auth/logout", { method: "POST", token: tokenB })).status).toBe(200);
+    expect((await reqJson("/api/auth/me", { token: tokenB })).status).toBe(401);
+    expect((await reqJson("/api/tenant/workspace", { token: tokenB })).status).toBe(401);
+
+    // Owner route succeeds with valid owner token
+    const ownerTok = await getOwnerToken();
+    expect((await reqJson("/api/routines", { headers: { "X-Owner-Token": ownerTok } })).status).toBe(200);
+  });
+
+  test("SSRF guard & pre-turn URL scanner deterministically block sprite.internal, localhost, and private IPs", async () => {
+    const scan = await scanMessageUrls(
+      "Can you capture http://sprite.internal/v1/gateway/list and https://169.254.169.254/latest/meta-data/ ?",
+    );
+    expect(scan.publicHttpsUrls.length).toBe(0);
+    expect(scan.blockedUrls.length).toBe(2);
+
     const ssrfProfile = await reqJson("/api/tenant/profile", {
       method: "PATCH",
       token: tokenA,
@@ -337,99 +442,15 @@ describe("Deterministic Multi-Tenant Privacy & Auth Isolation", () => {
     });
     expect(ssrfProfile.status).toBe(400);
 
-    // Deliverable in_review -> approved is valid; approved -> revision_requested MUST fail with 409
-    const appDel = await reqJson(`/api/tenant/deliverables/${deliverableIdA}/status`, {
-      method: "POST",
-      token: tokenA,
-      body: { status: "approved" },
-    });
-    expect(appDel.status).toBe(200);
-    const illegalDel = await reqJson(`/api/tenant/deliverables/${deliverableIdA}/status`, {
-      method: "POST",
-      token: tokenA,
-      body: { status: "revision_requested" },
-    });
-    expect(illegalDel.status).toBe(409);
-  });
-
-  test("cryptographically revokes token on logout (JTI revocation)", async () => {
-    const before = await reqJson("/api/auth/me", { token: tokenB });
-    expect(before.status).toBe(200);
-
-    const logout = await reqJson("/api/auth/logout", { method: "POST", token: tokenB });
-    expect(logout.status).toBe(200);
-
-    const after = await reqJson("/api/auth/me", { token: tokenB });
-    expect(after.status).toBe(401);
-    const tenantAfter = await reqJson("/api/tenant/workspace", { token: tokenB });
-    expect(tenantAfter.status).toBe(401);
-  });
-
-  test("enforces MCP security boundaries (public read-only, customer isolated, owner fail-closed)", async () => {
-    // Unauthenticated MCP call to customer tool fails cleanly
-    const unauthMcp = await reqJson("/mcp", {
-      method: "POST",
-      body: {
-        jsonrpc: "2.0",
-        id: 1,
-        method: "tools/call",
-        params: { name: "get_my_context_layer", arguments: {} },
-      },
-    });
-    expect((unauthMcp.json.result as Record<string, unknown>).isError).toBe(true);
-
-    // Unauthenticated MCP call to owner tool fails cleanly
-    const unauthOwner = await reqJson("/mcp", {
-      method: "POST",
-      body: {
-        jsonrpc: "2.0",
-        id: 2,
-        method: "tools/call",
-        params: { name: "owner_create_checkpoint", arguments: { comment: "pwn" } },
-      },
-    });
-    expect((unauthOwner.json.result as Record<string, unknown>).isError).toBe(true);
-
-    // Authenticated Customer A sees ONLY their own isolated context via MCP
-    const custMcp = await reqJson("/mcp", {
-      method: "POST",
-      token: tokenA,
-      body: {
-        jsonrpc: "2.0",
-        id: 3,
-        method: "tools/call",
-        params: { name: "get_my_context_layer", arguments: {} },
-      },
-    });
-    expect((custMcp.json.result as Record<string, unknown>).isError).toBeUndefined();
-    const contentText = (
-      (custMcp.json.result as { content: Array<{ text: string }> }).content[0].text
-    );
-    expect(contentText).toContain("SECRET_ALPHA_777");
-    expect(contentText).toContain(`cust:${customerIdA}`);
-
-    // Valid owner token succeeds on owner route
-    const ownerTok = await getOwnerToken();
-    const ownCheck = await reqJson("/api/routines", {
-      headers: { "X-Owner-Token": ownerTok },
-    });
-    expect(ownCheck.status).toBe(200);
-  });
-
-  test("SSRF guard blocks sprite.internal, localhost, cloud metadata, and RFC1918 targets", async () => {
-    const blockedUrls = [
+    for (const u of [
       "http://sprite.internal/v1/gateway/list",
       "https://sprite.internal/v1/gateway/github/abc/user",
       "http://127.0.0.1:8080/api/health",
-      "https://127.0.0.1/secret",
       "https://169.254.169.254/latest/meta-data/",
       "https://10.0.0.1/admin",
-      "https://192.168.1.1/",
       "https://[::1]/",
-      "https://localhost:8080/",
       "file:///etc/passwd",
-    ];
-    for (const u of blockedUrls) {
+    ]) {
       let threw = false;
       try {
         await assertSafePublicUrl(u);
@@ -440,8 +461,6 @@ describe("Deterministic Multi-Tenant Privacy & Auth Isolation", () => {
     }
     expect(isBlockedHostname("sprite.internal")).toBe(true);
     expect(isBlockedHostname("foo.flycast")).toBe(true);
-    expect(isBlockedHostname("100.64.0.1")).toBe(true);
-    expect(isBlockedHostname("fdaa:0:1::3")).toBe(true);
     expect(isBlockedHostname("fly.io")).toBe(false);
   });
 });

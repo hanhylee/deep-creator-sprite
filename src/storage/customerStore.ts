@@ -33,6 +33,15 @@ export type DeliverableStatus =
   | "revision_requested"
   | "approved";
 
+export type RenderJobState =
+  | "idle"
+  | "capturing_evidence"
+  | "producing_assets"
+  | "assembling"
+  | "qa_checking"
+  | "ready"
+  | "failed";
+
 export const QUOTE_TRANSITIONS: Record<QuoteStatus, QuoteStatus[]> = {
   draft: ["proposed", "declined"],
   proposed: ["countered", "accepted", "declined"],
@@ -95,9 +104,13 @@ export interface TalkingPoint {
     | "commitment"
     | "open_question"
     | "visual_receipt";
+  slotKey: string;
   content: string;
   sourceThreadId: string;
+  sourceMessageId: string;
   confidence: "confirmed" | "proposed";
+  status: "active" | "superseded";
+  supersededBy?: string;
   createdAt: string;
 }
 
@@ -115,22 +128,66 @@ export interface ContractorQuote {
   turnaroundHours: number;
   status: QuoteStatus;
   notes: string;
+  acceptedAt?: string;
+  acceptedByEmail?: string;
   updatedAt: string;
+}
+
+export interface CreativeBriefSpec {
+  hookAngle: string;
+  keyProofPoints: string[];
+  tradeoffOrCaveat: string;
+  brollUrl: string;
+  targetDurationSec: number;
+  minDurationSec: number;
+  maxDurationSec: number;
 }
 
 export interface TenantDeliverable {
   id: string;
   threadId: string;
+  quoteId?: string;
+  version: number;
   episodeSlug: string;
   title: string;
   status: DeliverableStatus;
   brollUrl: string;
   outfit: string;
+  targetDurationSec: number;
+  minDurationSec: number;
+  maxDurationSec: number;
+  brief?: CreativeBriefSpec;
+  evidence?: Record<string, unknown>;
   jobId?: string;
   durationSec?: number;
   lufs?: number;
   truePeak?: number;
+  silenceCount?: number;
+  qaVerdict?: string;
+  qaSummary?: string;
   revisionNotes: string;
+  updatedAt: string;
+}
+
+export interface PersistedRenderJob {
+  id: string;
+  customerId: string;
+  threadId: string;
+  deliverableId: string;
+  version: number;
+  episodeSlug: string;
+  state: RenderJobState;
+  logs: string[];
+  checkpointId?: string;
+  durationSec?: number;
+  lufs?: number;
+  truePeak?: number;
+  silenceCount?: number;
+  qaVerdict?: string;
+  qaSummary?: string;
+  transcript?: string;
+  error?: string;
+  startedAt: string;
   updatedAt: string;
 }
 
@@ -143,6 +200,8 @@ export interface InteractionLogEntry {
     | "talking_points_extracted"
     | "quote_updated"
     | "deliverable_updated"
+    | "deliverable_failed"
+    | "policy_blocked"
     | "exa_research"
     | "pinecone_memory_sync";
   summary: string;
@@ -176,6 +235,64 @@ export function getTenantMediaDir(customerId: string): string {
 
 export function getTenantPineconeNamespace(customerId: string): string {
   return `cust:${validateCustomerId(customerId)}`;
+}
+
+function tokenizeForSimilarity(text: string): Set<string> {
+  const stop = new Set([
+    "the", "and", "for", "with", "that", "this", "from", "into", "about",
+    "will", "are", "was", "has", "have", "client", "chloe", "creator",
+    "video", "agreed", "agrees", "confirms", "confirmed", "rate", "total",
+  ]);
+  const words = text
+    .toLowerCase()
+    .replace(/[^a-z0-9$]+/g, " ")
+    .split(/\s+/)
+    .filter((w) => w.length >= 3 && !stop.has(w));
+  return new Set(words);
+}
+
+function jaccardSimilarity(a: string, b: string): number {
+  const sa = tokenizeForSimilarity(a);
+  const sb = tokenizeForSimilarity(b);
+  if (sa.size === 0 || sb.size === 0) return 0;
+  let inter = 0;
+  for (const w of sa) if (sb.has(w)) inter++;
+  const union = sa.size + sb.size - inter;
+  return union === 0 ? 0 : inter / union;
+}
+
+function inferSlotKey(category: TalkingPoint["category"], content: string): string {
+  const low = content.toLowerCase();
+  if (
+    category === "commitment" &&
+    (/\$\d+/.test(low) || /\b(rate|budget|quote|usage rights|paid ads|paid usage)\b/.test(low))
+  ) {
+    return "commercial:primary_terms";
+  }
+  if (/\b(confidential|nda|secret|under wraps|strictly between|do not reveal|never reveal)\b/.test(low)) {
+    const codeMatch = content.match(/\b[A-Z][A-Z0-9_]{4,}\b/);
+    return codeMatch ? `confidential:${codeMatch[0].toLowerCase()}` : "confidential:general";
+  }
+  if (
+    category === "red_line" &&
+    /\b(scripted hype|game-changer|hey guys|ad copy|retention)\b/.test(low)
+  ) {
+    return "creative:anti_slop_redline";
+  }
+  if (/\b(sprite\.internal|internal url|non-https|blocked url|private ip)\b/.test(low)) {
+    return "policy:internal_url_blocked";
+  }
+  if (category === "hook_angle") {
+    return "creative:primary_hook";
+  }
+  return "";
+}
+
+function ensureColumn(db: Database, table: string, col: string, ddl: string) {
+  const cols = db.query(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  if (!cols.some((c) => c.name === col)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${ddl};`);
+  }
 }
 
 export class CustomerStore {
@@ -232,9 +349,13 @@ export class CustomerStore {
         CREATE TABLE IF NOT EXISTS talking_points (
           id TEXT PRIMARY KEY,
           category TEXT NOT NULL,
+          slot_key TEXT NOT NULL DEFAULT '',
           content TEXT NOT NULL,
           source_thread_id TEXT NOT NULL DEFAULT '',
+          source_message_id TEXT NOT NULL DEFAULT '',
           confidence TEXT NOT NULL DEFAULT 'confirmed',
+          status TEXT NOT NULL DEFAULT 'active',
+          superseded_by TEXT,
           created_at TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS quotes (
@@ -251,21 +372,53 @@ export class CustomerStore {
           turnaround_hours INTEGER NOT NULL DEFAULT 48,
           status TEXT NOT NULL DEFAULT 'proposed',
           notes TEXT NOT NULL DEFAULT '',
+          accepted_at TEXT,
+          accepted_by_email TEXT,
           updated_at TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS deliverables (
           id TEXT PRIMARY KEY,
           thread_id TEXT NOT NULL,
+          quote_id TEXT,
+          version INTEGER NOT NULL DEFAULT 1,
           episode_slug TEXT NOT NULL,
           title TEXT NOT NULL,
           status TEXT NOT NULL DEFAULT 'pitched',
           broll_url TEXT NOT NULL DEFAULT '',
           outfit TEXT NOT NULL DEFAULT '',
+          target_duration_sec INTEGER NOT NULL DEFAULT 45,
+          min_duration_sec INTEGER NOT NULL DEFAULT 40,
+          max_duration_sec INTEGER NOT NULL DEFAULT 52,
+          brief_json TEXT,
+          evidence_json TEXT,
           job_id TEXT,
           duration_sec REAL,
           lufs REAL,
           true_peak REAL,
+          silence_count INTEGER,
+          qa_verdict TEXT,
+          qa_summary TEXT,
           revision_notes TEXT NOT NULL DEFAULT '',
+          updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS render_jobs (
+          id TEXT PRIMARY KEY,
+          thread_id TEXT NOT NULL,
+          deliverable_id TEXT NOT NULL,
+          version INTEGER NOT NULL DEFAULT 1,
+          episode_slug TEXT NOT NULL,
+          state TEXT NOT NULL,
+          logs_json TEXT NOT NULL DEFAULT '[]',
+          checkpoint_id TEXT,
+          duration_sec REAL,
+          lufs REAL,
+          true_peak REAL,
+          silence_count INTEGER,
+          qa_verdict TEXT,
+          qa_summary TEXT,
+          transcript TEXT,
+          error TEXT,
+          started_at TEXT NOT NULL,
           updated_at TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS interaction_log (
@@ -276,11 +429,32 @@ export class CustomerStore {
           created_at TEXT NOT NULL
         );
       `);
-      openDbs.set(this.dbPath, db);
-    }
-    this.db = db;
+      // Forward schema upgrades for any existing tenant DBs created before v2
+      ensureColumn(db, "talking_points", "slot_key", "TEXT NOT NULL DEFAULT ''");
+      ensureColumn(db, "talking_points", "source_message_id", "TEXT NOT NULL DEFAULT ''");
+      ensureColumn(db, "talking_points", "status", "TEXT NOT NULL DEFAULT 'active'");
+      ensureColumn(db, "talking_points", "superseded_by", "TEXT");
+      ensureColumn(db, "quotes", "accepted_at", "TEXT");
+      ensureColumn(db, "quotes", "accepted_by_email", "TEXT");
+      ensureColumn(db, "deliverables", "quote_id", "TEXT");
+      ensureColumn(db, "deliverables", "version", "INTEGER NOT NULL DEFAULT 1");
+      ensureColumn(db, "deliverables", "target_duration_sec", "INTEGER NOT NULL DEFAULT 45");
+      ensureColumn(db, "deliverables", "min_duration_sec", "INTEGER NOT NULL DEFAULT 40");
+      ensureColumn(db, "deliverables", "max_duration_sec", "INTEGER NOT NULL DEFAULT 52");
+      ensureColumn(db, "deliverables", "brief_json", "TEXT");
+      ensureColumn(db, "deliverables", "evidence_json", "TEXT");
+      ensureColumn(db, "deliverables", "silence_count", "INTEGER");
+      ensureColumn(db, "deliverables", "qa_verdict", "TEXT");
+      ensureColumn(db, "deliverables", "qa_summary", "TEXT");
 
-    // Seed brand_profile row if absent
+      openDbs.set(this.dbPath, db);
+      // Crash-recovery on first open in this process: mark any orphaned in-flight jobs failed & unlock deliverable
+      this.db = db;
+      this.recoverInterruptedJobs();
+    } else {
+      this.db = db;
+    }
+
     const exists = this.db.query("SELECT id FROM brand_profile WHERE id = 1").get();
     if (!exists) {
       this.db
@@ -288,6 +462,35 @@ export class CustomerStore {
           "INSERT INTO brand_profile (id, brand_name, brand_url, updated_at) VALUES (1, ?, '', ?)",
         )
         .run(auth.brandName || "Partner Brand", new Date().toISOString());
+    }
+  }
+
+  private recoverInterruptedJobs(): void {
+    const stale = this.db
+      .query(
+        "SELECT id, thread_id, deliverable_id, episode_slug, logs_json FROM render_jobs WHERE state IN ('idle', 'capturing_evidence', 'producing_assets', 'assembling', 'qa_checking')",
+      )
+      .all() as Array<Record<string, string>>;
+    if (stale.length === 0) return;
+    const now = new Date().toISOString();
+    for (const row of stale) {
+      const logs = JSON.parse(row.logs_json || "[]") as string[];
+      logs.push(`[${now.slice(11, 19)}] Interrupted by process restart — safe to retry.`);
+      this.db
+        .query(
+          "UPDATE render_jobs SET state = 'failed', error = ?, logs_json = ?, updated_at = ? WHERE id = ?",
+        )
+        .run("Interrupted by process restart — retry production", JSON.stringify(logs), now, row.id);
+      this.db
+        .query(
+          "UPDATE deliverables SET status = 'brief_locked', revision_notes = ?, updated_at = ? WHERE id = ? AND status = 'producing'",
+        )
+        .run("Previous render interrupted by restart; ready to retry.", now, row.deliverable_id);
+      this.logInteraction(
+        row.thread_id,
+        "deliverable_failed",
+        `Recovered interrupted job ${row.id} (${row.episode_slug}) -> brief_locked`,
+      );
     }
   }
 
@@ -310,7 +513,9 @@ export class CustomerStore {
     };
   }
 
-  updateBrandProfile(patch: Partial<Omit<TenantBrandProfile, "customerId" | "updatedAt">>): TenantBrandProfile {
+  updateBrandProfile(
+    patch: Partial<Omit<TenantBrandProfile, "customerId" | "updatedAt">>,
+  ): TenantBrandProfile {
     const cur = this.getBrandProfile();
     const now = new Date().toISOString();
     this.db
@@ -406,12 +611,7 @@ export class CustomerStore {
     return this.getThread(threadId)!;
   }
 
-  deleteTalkingPoint(id: string): boolean {
-    const res = this.db.query("DELETE FROM talking_points WHERE id = ?").run(id);
-    return res.changes > 0;
-  }
-
-  getMessages(threadId: string, limit = 50): TenantMessage[] {
+  getMessages(threadId: string, limit = 60): TenantMessage[] {
     const rows = this.db
       .query(
         "SELECT id, thread_id, role, content, tool_traces_json, cards_json, created_at FROM messages WHERE thread_id = ? ORDER BY created_at ASC LIMIT ?",
@@ -467,57 +667,107 @@ export class CustomerStore {
     };
   }
 
-  listTalkingPoints(limit = 40): TalkingPoint[] {
-    const rows = this.db
-      .query(
-        "SELECT id, category, content, source_thread_id, confidence, created_at FROM talking_points ORDER BY created_at DESC LIMIT ?",
-      )
-      .all(limit) as Array<Record<string, string>>;
+  listTalkingPoints(limit = 40, includeSuperseded = false): TalkingPoint[] {
+    const sql = includeSuperseded
+      ? "SELECT id, category, slot_key, content, source_thread_id, source_message_id, confidence, status, superseded_by, created_at FROM talking_points ORDER BY created_at DESC LIMIT ?"
+      : "SELECT id, category, slot_key, content, source_thread_id, source_message_id, confidence, status, superseded_by, created_at FROM talking_points WHERE status = 'active' ORDER BY created_at DESC LIMIT ?";
+    const rows = this.db.query(sql).all(limit) as Array<Record<string, string | null>>;
     return rows.map((r) => ({
-      id: r.id,
-      category: r.category as TalkingPoint["category"],
-      content: r.content,
-      sourceThreadId: r.source_thread_id,
-      confidence: r.confidence as TalkingPoint["confidence"],
-      createdAt: r.created_at,
+      id: String(r.id),
+      category: String(r.category) as TalkingPoint["category"],
+      slotKey: String(r.slot_key || ""),
+      content: String(r.content),
+      sourceThreadId: String(r.source_thread_id || ""),
+      sourceMessageId: String(r.source_message_id || ""),
+      confidence: String(r.confidence || "confirmed") as TalkingPoint["confidence"],
+      status: (r.status === "superseded" ? "superseded" : "active"),
+      supersededBy: r.superseded_by ? String(r.superseded_by) : undefined,
+      createdAt: String(r.created_at),
     }));
   }
 
+  /**
+   * Slot-key + semantic paraphrase consolidation:
+   * - Exact or near-duplicate (`>= 0.56` Jaccard similarity in same category) is skipped.
+   * - Same structured `slotKey` (e.g. `commercial:primary_terms`) supersedes the older active point
+   *   while retaining full provenance (`status = 'superseded'`, `superseded_by = newId`).
+   */
   addTalkingPoints(
     points: Array<{
       category: TalkingPoint["category"];
+      slotKey?: string;
       content: string;
       sourceThreadId: string;
+      sourceMessageId?: string;
       confidence?: "confirmed" | "proposed";
     }>,
   ): TalkingPoint[] {
-    const existing = this.listTalkingPoints(100).map((p) =>
-      p.content.toLowerCase().trim(),
-    );
+    const active = this.listTalkingPoints(120, false);
     const inserted: TalkingPoint[] = [];
     const now = new Date().toISOString();
 
     for (const pt of points) {
       const clean = pt.content.trim();
-      if (!clean || existing.includes(clean.toLowerCase())) continue;
+      if (!clean) continue;
+      const slotKey = (pt.slotKey || inferSlotKey(pt.category, clean)).trim().toLowerCase();
+
+      // Skip exact or high-overlap paraphrases already active
+      const duplicate = active.find(
+        (ex) =>
+          ex.content.toLowerCase().trim() === clean.toLowerCase() ||
+          (ex.category === pt.category && jaccardSimilarity(ex.content, clean) >= 0.52),
+      );
+      if (duplicate) continue;
+
       const id = `tp_${crypto.randomBytes(5).toString("hex")}`;
       const conf = pt.confidence || "confirmed";
+
+      // If this slotKey already has an active row, supersede it cleanly (preserving provenance)
+      if (slotKey) {
+        const priorInSlot = active.filter((ex) => ex.slotKey === slotKey);
+        for (const old of priorInSlot) {
+          this.db
+            .query("UPDATE talking_points SET status = 'superseded', superseded_by = ? WHERE id = ?")
+            .run(id, old.id);
+          const idx = active.indexOf(old);
+          if (idx !== -1) active.splice(idx, 1);
+        }
+      }
+
       this.db
         .query(
-          "INSERT INTO talking_points (id, category, content, source_thread_id, confidence, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+          "INSERT INTO talking_points (id, category, slot_key, content, source_thread_id, source_message_id, confidence, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?)",
         )
-        .run(id, pt.category, clean, pt.sourceThreadId, conf, now);
-      existing.push(clean.toLowerCase());
-      inserted.push({
+        .run(
+          id,
+          pt.category,
+          slotKey,
+          clean,
+          pt.sourceThreadId,
+          pt.sourceMessageId || "",
+          conf,
+          now,
+        );
+      const created: TalkingPoint = {
         id,
         category: pt.category,
+        slotKey,
         content: clean,
         sourceThreadId: pt.sourceThreadId,
+        sourceMessageId: pt.sourceMessageId || "",
         confidence: conf,
+        status: "active",
         createdAt: now,
-      });
+      };
+      active.push(created);
+      inserted.push(created);
     }
     return inserted;
+  }
+
+  deleteTalkingPoint(id: string): boolean {
+    const res = this.db.query("DELETE FROM talking_points WHERE id = ?").run(id);
+    return res.changes > 0;
   }
 
   listQuotes(): ContractorQuote[] {
@@ -537,11 +787,23 @@ export class CustomerStore {
       revisionsIncluded: Number(r.revisions_included),
       turnaroundHours: Number(r.turnaround_hours),
       status: String(r.status) as QuoteStatus,
-      notes: String(r.notes),
+      notes: String(r.notes || ""),
+      acceptedAt: r.accepted_at ? String(r.accepted_at) : undefined,
+      acceptedByEmail: r.accepted_by_email ? String(r.accepted_by_email) : undefined,
       updatedAt: String(r.updated_at),
     }));
   }
 
+  getAcceptedQuote(): ContractorQuote | null {
+    return this.listQuotes().find((q) => q.status === "accepted") ?? null;
+  }
+
+  /**
+   * Model/agent quote creation & counter-proposals.
+   * Deterministic Customer-Consent Boundary:
+   * `upsertQuote` NEVER permits setting status = 'accepted'. Acceptance requires an explicit
+   * customer action through `transitionQuoteStatus(id, 'accepted', { actorEmail })`.
+   */
   upsertQuote(params: {
     id?: string;
     threadId: string;
@@ -553,9 +815,14 @@ export class CustomerStore {
     usageRightsTerm?: string;
     revisionsIncluded?: number;
     turnaroundHours?: number;
-    status?: QuoteStatus;
+    status?: Exclude<QuoteStatus, "accepted">;
     notes?: string;
   }): ContractorQuote {
+    if ((params.status as string) === "accepted") {
+      throw new Error(
+        "Customer-consent boundary violation: only an explicit customer acceptance action may mark a quote accepted.",
+      );
+    }
     const usage = params.usageRightsUsd ?? 0;
     const raw = params.rawFootageUsd ?? 0;
     const total = params.baseRateUsd + usage + raw;
@@ -623,7 +890,11 @@ export class CustomerStore {
     return this.listQuotes().find((q) => q.id === id)!;
   }
 
-  transitionQuoteStatus(id: string, nextStatus: QuoteStatus, notes?: string): ContractorQuote {
+  transitionQuoteStatus(
+    id: string,
+    nextStatus: QuoteStatus,
+    opts?: { notes?: string; actorEmail?: string },
+  ): ContractorQuote {
     const existing = this.listQuotes().find((q) => q.id === id);
     if (!existing) throw new Error(`Quote not found: ${id}`);
     if (!QUOTE_TRANSITIONS[existing.status].includes(nextStatus)) {
@@ -632,10 +903,21 @@ export class CustomerStore {
       );
     }
     const now = new Date().toISOString();
+    const acceptedAt = nextStatus === "accepted" ? now : existing.acceptedAt ?? null;
+    const acceptedBy =
+      nextStatus === "accepted"
+        ? opts?.actorEmail || "authenticated-customer"
+        : existing.acceptedByEmail ?? null;
     this.db
-      .query("UPDATE quotes SET status = ?, notes = ?, updated_at = ? WHERE id = ?")
-      .run(nextStatus, notes ?? existing.notes, now, id);
-    this.logInteraction(existing.threadId, "quote_updated", `Quote ${id} -> ${nextStatus}`);
+      .query(
+        "UPDATE quotes SET status = ?, notes = ?, accepted_at = ?, accepted_by_email = ?, updated_at = ? WHERE id = ?",
+      )
+      .run(nextStatus, opts?.notes ?? existing.notes, acceptedAt, acceptedBy, now, id);
+    this.logInteraction(
+      existing.threadId,
+      "quote_updated",
+      `Quote ${id} -> ${nextStatus}${nextStatus === "accepted" ? ` (accepted by ${acceptedBy})` : ""}`,
+    );
     return this.listQuotes().find((q) => q.id === id)!;
   }
 
@@ -646,112 +928,267 @@ export class CustomerStore {
     return rows.map((r) => ({
       id: String(r.id),
       threadId: String(r.thread_id),
+      quoteId: r.quote_id ? String(r.quote_id) : undefined,
+      version: Number(r.version || 1),
       episodeSlug: String(r.episode_slug),
       title: String(r.title),
       status: String(r.status) as DeliverableStatus,
       brollUrl: String(r.broll_url || ""),
       outfit: String(r.outfit || ""),
+      targetDurationSec: Number(r.target_duration_sec || 45),
+      minDurationSec: Number(r.min_duration_sec || 40),
+      maxDurationSec: Number(r.max_duration_sec || 52),
+      brief: r.brief_json ? (JSON.parse(String(r.brief_json)) as CreativeBriefSpec) : undefined,
+      evidence: r.evidence_json ? (JSON.parse(String(r.evidence_json)) as Record<string, unknown>) : undefined,
       jobId: r.job_id ? String(r.job_id) : undefined,
-      durationSec: r.duration_sec !== null ? Number(r.duration_sec) : undefined,
-      lufs: r.lufs !== null ? Number(r.lufs) : undefined,
-      truePeak: r.true_peak !== null ? Number(r.true_peak) : undefined,
+      durationSec: r.duration_sec !== null && r.duration_sec !== undefined ? Number(r.duration_sec) : undefined,
+      lufs: r.lufs !== null && r.lufs !== undefined ? Number(r.lufs) : undefined,
+      truePeak: r.true_peak !== null && r.true_peak !== undefined ? Number(r.true_peak) : undefined,
+      silenceCount: r.silence_count !== null && r.silence_count !== undefined ? Number(r.silence_count) : undefined,
+      qaVerdict: r.qa_verdict ? String(r.qa_verdict) : undefined,
+      qaSummary: r.qa_summary ? String(r.qa_summary) : undefined,
       revisionNotes: String(r.revision_notes || ""),
       updatedAt: String(r.updated_at),
     }));
   }
 
-  upsertDeliverable(params: {
-    id?: string;
+  getDeliverable(id: string): TenantDeliverable | null {
+    return this.listDeliverables().find((d) => d.id === id) ?? null;
+  }
+
+  createPitchedDeliverable(params: {
     threadId: string;
+    quoteId?: string;
     episodeSlug: string;
     title: string;
-    status?: DeliverableStatus;
-    brollUrl?: string;
-    outfit?: string;
-    jobId?: string;
-    durationSec?: number;
-    lufs?: number;
-    truePeak?: number;
-    revisionNotes?: string;
+    brollUrl: string;
+    outfit: string;
+    brief: CreativeBriefSpec;
   }): TenantDeliverable {
     const now = new Date().toISOString();
-    const id = params.id || `del_${crypto.randomBytes(5).toString("hex")}`;
-    const existing = this.listDeliverables().find((d) => d.id === id || d.episodeSlug === params.episodeSlug);
-    if (existing) {
-      const nextStatus = params.status ?? existing.status;
-      if (
-        nextStatus !== existing.status &&
-        !DELIVERABLE_TRANSITIONS[existing.status].includes(nextStatus)
-      ) {
-        throw new Error(
-          `Illegal deliverable state transition: ${existing.status} -> ${nextStatus}`,
-        );
-      }
-      this.db
-        .query(
-          `UPDATE deliverables SET title=?, status=?, broll_url=?, outfit=?, job_id=?, duration_sec=?, lufs=?, true_peak=?, revision_notes=?, updated_at=? WHERE id=?`,
-        )
-        .run(
-          params.title ?? existing.title,
-          nextStatus,
-          params.brollUrl ?? existing.brollUrl,
-          params.outfit ?? existing.outfit,
-          params.jobId ?? existing.jobId ?? null,
-          params.durationSec ?? existing.durationSec ?? null,
-          params.lufs ?? existing.lufs ?? null,
-          params.truePeak ?? existing.truePeak ?? null,
-          params.revisionNotes ?? existing.revisionNotes,
-          now,
-          existing.id,
-        );
-      return this.listDeliverables().find((d) => d.id === existing.id)!;
-    }
-
+    const id = `del_${crypto.randomBytes(5).toString("hex")}`;
     this.db
       .query(
-        `INSERT INTO deliverables (id, thread_id, episode_slug, title, status, broll_url, outfit, job_id, duration_sec, lufs, true_peak, revision_notes, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO deliverables (id, thread_id, quote_id, version, episode_slug, title, status, broll_url, outfit, target_duration_sec, min_duration_sec, max_duration_sec, brief_json, revision_notes, updated_at)
+         VALUES (?, ?, ?, 1, ?, ?, 'pitched', ?, ?, ?, ?, ?, ?, '', ?)`,
       )
       .run(
         id,
         params.threadId,
+        params.quoteId ?? null,
         params.episodeSlug,
         params.title,
-        params.status || "pitched",
-        params.brollUrl || "",
-        params.outfit || "",
-        params.jobId ?? null,
-        params.durationSec ?? null,
-        params.lufs ?? null,
-        params.truePeak ?? null,
-        params.revisionNotes || "",
+        params.brollUrl,
+        params.outfit,
+        params.brief.targetDurationSec,
+        params.brief.minDurationSec,
+        params.brief.maxDurationSec,
+        JSON.stringify(params.brief),
         now,
       );
-    return this.listDeliverables().find((d) => d.id === id)!;
+    this.logInteraction(
+      params.threadId,
+      "deliverable_updated",
+      `Pitched creative brief ${id}: "${params.title}" (target ${params.brief.targetDurationSec}s, range ${params.brief.minDurationSec}-${params.brief.maxDurationSec}s)`,
+    );
+    return this.getDeliverable(id)!;
   }
 
+  /**
+   * Enforces explicit commercial + brief prerequisites:
+   * - `pitched -> brief_locked` REQUIRES an accepted quote in this tenant store!
+   * - `brief_locked|revision_requested -> producing` REQUIRES an accepted quote!
+   * - `in_review -> revision_requested` REQUIRES non-empty revisionNotes!
+   */
   transitionDeliverableStatus(
     id: string,
     nextStatus: DeliverableStatus,
-    revisionNotes?: string,
+    opts?: {
+      revisionNotes?: string;
+      quoteId?: string;
+      version?: number;
+      episodeSlug?: string;
+      outfit?: string;
+      jobId?: string;
+      durationSec?: number;
+      lufs?: number;
+      truePeak?: number;
+      silenceCount?: number;
+      qaVerdict?: string;
+      qaSummary?: string;
+      evidence?: Record<string, unknown>;
+    },
   ): TenantDeliverable {
-    const existing = this.listDeliverables().find((d) => d.id === id);
+    const existing = this.getDeliverable(id);
     if (!existing) throw new Error(`Deliverable not found: ${id}`);
     if (!DELIVERABLE_TRANSITIONS[existing.status].includes(nextStatus)) {
       throw new Error(
         `Illegal deliverable state transition: ${existing.status} -> ${nextStatus}`,
       );
     }
+
+    let linkedQuoteId = opts?.quoteId ?? existing.quoteId;
+    if (nextStatus === "brief_locked" || nextStatus === "producing") {
+      const accepted = this.getAcceptedQuote();
+      if (!accepted) {
+        throw new Error(
+          `Cannot move deliverable to '${nextStatus}' before an accepted commercial quote exists.`,
+        );
+      }
+      linkedQuoteId = linkedQuoteId || accepted.id;
+    }
+
+    if (nextStatus === "revision_requested" && !(opts?.revisionNotes || "").trim()) {
+      throw new Error("Revision notes are required when requesting a revision.");
+    }
+
     const now = new Date().toISOString();
     this.db
-      .query("UPDATE deliverables SET status = ?, revision_notes = ?, updated_at = ? WHERE id = ?")
-      .run(nextStatus, revisionNotes ?? existing.revisionNotes, now, id);
+      .query(
+        `UPDATE deliverables
+         SET status=?, quote_id=?, version=?, episode_slug=?, outfit=?, job_id=?, duration_sec=?, lufs=?, true_peak=?, silence_count=?, qa_verdict=?, qa_summary=?, evidence_json=?, revision_notes=?, updated_at=?
+         WHERE id=?`,
+      )
+      .run(
+        nextStatus,
+        linkedQuoteId ?? null,
+        opts?.version ?? existing.version,
+        opts?.episodeSlug ?? existing.episodeSlug,
+        opts?.outfit ?? existing.outfit,
+        opts?.jobId ?? existing.jobId ?? null,
+        opts?.durationSec ?? existing.durationSec ?? null,
+        opts?.lufs ?? existing.lufs ?? null,
+        opts?.truePeak ?? existing.truePeak ?? null,
+        opts?.silenceCount ?? existing.silenceCount ?? null,
+        opts?.qaVerdict ?? existing.qaVerdict ?? null,
+        opts?.qaSummary ?? existing.qaSummary ?? null,
+        opts?.evidence ? JSON.stringify(opts.evidence) : existing.evidence ? JSON.stringify(existing.evidence) : null,
+        opts?.revisionNotes ?? existing.revisionNotes,
+        now,
+        id,
+      );
     this.logInteraction(
       existing.threadId,
       "deliverable_updated",
-      `Deliverable ${existing.episodeSlug} -> ${nextStatus}`,
+      `Deliverable ${existing.id} (v${opts?.version ?? existing.version}) -> ${nextStatus}${opts?.revisionNotes ? `: ${opts.revisionNotes.slice(0, 120)}` : ""}`,
     );
-    return this.listDeliverables().find((d) => d.id === id)!;
+    return this.getDeliverable(id)!;
+  }
+
+  // --- PERSISTENT RENDER JOBS (survives process restarts) ---
+
+  createRenderJob(params: {
+    id: string;
+    threadId: string;
+    deliverableId: string;
+    version: number;
+    episodeSlug: string;
+    initialLog: string;
+  }): PersistedRenderJob {
+    const now = new Date().toISOString();
+    const logs = [`[${now.slice(11, 19)}] ${params.initialLog}`];
+    this.db
+      .query(
+        `INSERT INTO render_jobs (id, thread_id, deliverable_id, version, episode_slug, state, logs_json, started_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'idle', ?, ?, ?)`,
+      )
+      .run(
+        params.id,
+        params.threadId,
+        params.deliverableId,
+        params.version,
+        params.episodeSlug,
+        JSON.stringify(logs),
+        now,
+        now,
+      );
+    return this.getRenderJob(params.id)!;
+  }
+
+  updateRenderJob(
+    id: string,
+    patch: {
+      state?: RenderJobState;
+      appendLog?: string;
+      checkpointId?: string;
+      durationSec?: number;
+      lufs?: number;
+      truePeak?: number;
+      silenceCount?: number;
+      qaVerdict?: string;
+      qaSummary?: string;
+      transcript?: string;
+      error?: string;
+    },
+  ): PersistedRenderJob {
+    const cur = this.getRenderJob(id);
+    if (!cur) throw new Error(`Render job not found: ${id}`);
+    const now = new Date().toISOString();
+    const logs = [...cur.logs];
+    if (patch.appendLog) {
+      logs.push(`[${now.slice(11, 19)}] ${patch.appendLog}`);
+    }
+    this.db
+      .query(
+        `UPDATE render_jobs
+         SET state=?, logs_json=?, checkpoint_id=?, duration_sec=?, lufs=?, true_peak=?, silence_count=?, qa_verdict=?, qa_summary=?, transcript=?, error=?, updated_at=?
+         WHERE id=?`,
+      )
+      .run(
+        patch.state ?? cur.state,
+        JSON.stringify(logs),
+        patch.checkpointId ?? cur.checkpointId ?? null,
+        patch.durationSec ?? cur.durationSec ?? null,
+        patch.lufs ?? cur.lufs ?? null,
+        patch.truePeak ?? cur.truePeak ?? null,
+        patch.silenceCount ?? cur.silenceCount ?? null,
+        patch.qaVerdict ?? cur.qaVerdict ?? null,
+        patch.qaSummary ?? cur.qaSummary ?? null,
+        patch.transcript ?? cur.transcript ?? null,
+        patch.error ?? cur.error ?? null,
+        now,
+        id,
+      );
+    return this.getRenderJob(id)!;
+  }
+
+  getRenderJob(id: string): PersistedRenderJob | null {
+    const r = this.db
+      .query("SELECT * FROM render_jobs WHERE id = ?")
+      .get(id) as Record<string, unknown> | null;
+    if (!r) return null;
+    return this.mapJobRow(r);
+  }
+
+  listRenderJobs(limit = 30): PersistedRenderJob[] {
+    const rows = this.db
+      .query("SELECT * FROM render_jobs ORDER BY started_at DESC LIMIT ?")
+      .all(limit) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapJobRow(r));
+  }
+
+  private mapJobRow(r: Record<string, unknown>): PersistedRenderJob {
+    return {
+      id: String(r.id),
+      customerId: this.customerId,
+      threadId: String(r.thread_id),
+      deliverableId: String(r.deliverable_id),
+      version: Number(r.version || 1),
+      episodeSlug: String(r.episode_slug),
+      state: String(r.state) as RenderJobState,
+      logs: JSON.parse(String(r.logs_json || "[]")),
+      checkpointId: r.checkpoint_id ? String(r.checkpoint_id) : undefined,
+      durationSec: r.duration_sec !== null && r.duration_sec !== undefined ? Number(r.duration_sec) : undefined,
+      lufs: r.lufs !== null && r.lufs !== undefined ? Number(r.lufs) : undefined,
+      truePeak: r.true_peak !== null && r.true_peak !== undefined ? Number(r.true_peak) : undefined,
+      silenceCount: r.silence_count !== null && r.silence_count !== undefined ? Number(r.silence_count) : undefined,
+      qaVerdict: r.qa_verdict ? String(r.qa_verdict) : undefined,
+      qaSummary: r.qa_summary ? String(r.qa_summary) : undefined,
+      transcript: r.transcript ? String(r.transcript) : undefined,
+      error: r.error ? String(r.error) : undefined,
+      startedAt: String(r.started_at),
+      updatedAt: String(r.updated_at),
+    };
   }
 
   logInteraction(
@@ -787,4 +1224,14 @@ export class CustomerStore {
 
 export function openCustomerStore(auth: AuthContext): CustomerStore {
   return new CustomerStore(auth);
+}
+
+/** Close cached SQLite handles (used in restart-recovery unit tests). */
+export function closeAllTenantDbsForTest(): void {
+  for (const db of openDbs.values()) {
+    try {
+      db.close();
+    } catch {}
+  }
+  openDbs.clear();
 }
