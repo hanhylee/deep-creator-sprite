@@ -545,7 +545,8 @@ export async function startDeliverableProduction(params: {
 
       // STAGE 2: Generate evidence-grounded, cliché-checked script calibrated to targetDurationSec
       // Fast WAV-only pacing loop (up to 3 attempts) measures real TTS duration BEFORE expensive FFmpeg assembly.
-      let targetWords = Math.round(existing.targetDurationSec * 2.85);
+      // Deepgram Aura speaks ~2.75 assembled words/sec; Nova-3 word-boundary trimming removes ~0.55s per beat (~2.8s total).
+      let targetWords = Math.round(existing.targetDurationSec * 2.75);
       const talkingPoints = store.listTalkingPoints(30);
       const heroStill = await resolveChloeWardrobeStill(outfit);
       const heroDst = path.join(framesDir, "hero-wardrobe.jpg");
@@ -553,6 +554,7 @@ export async function startDeliverableProduction(params: {
 
       let finalScript: Awaited<ReturnType<typeof generateGroundedEditorialScript>> | null = null;
       let beatWavs: string[] = [];
+      let bestDelta = Number.POSITIVE_INFINITY;
 
       for (let attempt = 1; attempt <= 3; attempt++) {
         store.updateRenderJob(jobId, {
@@ -568,14 +570,13 @@ export async function startDeliverableProduction(params: {
           targetWords,
           revisionNotes: effectiveRevisionNotes,
         });
-        finalScript = script;
 
         const wavPaths: string[] = [];
         let rawWavSec = 0;
         for (let i = 0; i < script.beats.length; i++) {
           const beat = script.beats[i];
           const idx = String(i + 1).padStart(2, "0");
-          const wavPath = path.join(clipsDir, `beat-${idx}.wav`);
+          const wavPath = path.join(clipsDir, `beat-a${attempt}-${idx}.wav`);
           await synthesizeSpeechDeepgram(
             beat.spokenLine,
             wavPath,
@@ -584,7 +585,6 @@ export async function startDeliverableProduction(params: {
           rawWavSec += await probeDuration(wavPath);
           wavPaths.push(wavPath);
         }
-        beatWavs = wavPaths;
 
         const actualWords = script.beats
           .map((b) => b.spokenLine)
@@ -592,24 +592,31 @@ export async function startDeliverableProduction(params: {
           .trim()
           .split(/\s+/)
           .filter(Boolean).length;
-        const estDur = Number(Math.max(5, rawWavSec - 0.6).toFixed(1));
-        const safeMin = existing.minDurationSec + 1.0;
-        const safeMax = existing.maxDurationSec - 1.0;
+        const trimOverhead = 0.55 * script.beats.length;
+        const estDur = Number(Math.max(5, rawWavSec - trimOverhead).toFixed(1));
+        const delta = Math.abs(estDur - existing.targetDurationSec);
+        if (delta < bestDelta) {
+          bestDelta = delta;
+          finalScript = script;
+          beatWavs = wavPaths;
+        }
 
+        const safeMin = existing.minDurationSec + 1.5;
+        const safeMax = existing.maxDurationSec - 1.5;
         if (estDur >= safeMin && estDur <= safeMax) {
           store.updateRenderJob(jobId, {
-            appendLog: `Audio pacing locked on attempt ${attempt}: ${actualWords} words -> ~${estDur}s (window ${existing.minDurationSec}-${existing.maxDurationSec}s)`,
+            appendLog: `Audio pacing locked on attempt ${attempt}: ${actualWords} words -> raw ${rawWavSec.toFixed(1)}s, est assembled ~${estDur}s (window ${existing.minDurationSec}-${existing.maxDurationSec}s)`,
           });
           break;
         }
         if (attempt < 3) {
           const measuredWps = actualWords / Math.max(8, estDur);
           targetWords = Math.max(
-            75,
-            Math.min(210, Math.round(existing.targetDurationSec * measuredWps)),
+            95,
+            Math.min(200, Math.round(existing.targetDurationSec * measuredWps)),
           );
           store.updateRenderJob(jobId, {
-            appendLog: `WAV duration ~${estDur}s (${actualWords} words, ${measuredWps.toFixed(2)} wps) outside ${existing.minDurationSec}-${existing.maxDurationSec}s window; recalibrating to ~${targetWords} words (attempt ${attempt + 1})`,
+            appendLog: `Est assembled ~${estDur}s (raw ${rawWavSec.toFixed(1)}s, ${actualWords} words, ${measuredWps.toFixed(2)} wps) outside ${existing.minDurationSec}-${existing.maxDurationSec}s safe window; recalibrating to ~${targetWords} words (attempt ${attempt + 1})`,
           });
         }
       }
