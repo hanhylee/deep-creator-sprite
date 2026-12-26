@@ -175,7 +175,6 @@ export async function callAntigravityAcp(params: {
       home,
       "--app-data-dir",
       "antigravity-acp",
-      "--dangerously-skip-permissions",
     ],
     {
       stdin: "pipe",
