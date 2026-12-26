@@ -370,7 +370,7 @@ export async function buildScratchClipFromAudio(
     "-vf",
     vf,
     "-af",
-    "silenceremove=stop_periods=-1:stop_duration=0.42:stop_threshold=-45dB",
+    "silenceremove=stop_periods=-1:stop_duration=0.28:stop_threshold=-38dB:detection=peak",
     "-c:v",
     "libx264",
     "-preset",
