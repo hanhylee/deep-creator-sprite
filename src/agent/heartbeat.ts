@@ -58,7 +58,7 @@ export async function updateActivityStatus(
 /**
  * Autonomous Heartbeat ("Chloe Doing Her Own Thing" on Fly Sprite Automations):
  * Wakes the Sprite on schedule -> checks live Vancouver weather -> picks today's outfit ->
- * scans live trends via Exa -> checks public organic Pinecone memory -> drafts an authentic
+ * scans live trends via Context.dev -> checks public organic Pinecone memory -> drafts an authentic
  * 21yo Korean-Canadian X dispatch into the owner Approval Queue (never reads any private client DB!).
  */
 export async function runAutonomousHeartbeat(params?: {

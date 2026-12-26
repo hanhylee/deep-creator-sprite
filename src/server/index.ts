@@ -853,7 +853,7 @@ export async function handleRequest(req: Request): Promise<Response> {
         personaId: safeSegment(body.personaId || "chloe-park"),
         name: body.name?.trim() || "Daily Weather + Research",
         schedule: body.schedule?.trim() || "0 15 * * *",
-        prompt: body.prompt?.trim() || "Check live weather and local trends via Exa",
+        prompt: body.prompt?.trim() || "Check live weather and local trends via Context.dev",
       });
       return json({ ok: true, routine: r }, 201);
     }

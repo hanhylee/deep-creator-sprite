@@ -824,7 +824,7 @@ function renderCardHtml(card) {
         <div class="row">
           ${live.status === 'pitched' ? `<button class="btn sm primary" onclick="setDeliverableStatus('${esc(live.id)}','brief_locked')">Lock Brief</button>` : ''}
           ${live.status === 'brief_locked' ? `<button class="btn sm ok" onclick="triggerProduce('${esc(live.id)}')">Start Production</button>` : ''}
-          ${live.status === 'revision_requested' ? `<button class="btn sm primary" onclick="triggerProduce('${esc(live.id)}')">Render Revision v${(live.version || 1) + 1}</button>` : ''}
+          ${live.status === 'revision_requested' ? `<button class="btn sm primary" onclick="triggerProduce('${esc(live.id)}')">${live.lastError ? `Retry v${live.version || 1}` : `Render Revision v${(live.version || 1) + 1}`}</button>` : ''}
         </div>
       </div>
       ${live.revisionNotes ? `<div style="font-size:11.5px; color:var(--accent);">Notes: ${esc(live.revisionNotes)}</div>` : ''}

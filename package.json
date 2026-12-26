@@ -2,7 +2,7 @@
   "name": "deep-creator-sprite",
   "version": "0.1.0",
   "private": false,
-  "description": "Zero-secret autonomous AI Creator Studio Agent running on a Fly.io Sprite with Sprites Connectors (Deepgram, Pinecone, Exa, OpenRouter, GitHub, Box, Buffer), Playwright, and FFmpeg.",
+  "description": "Chloe Park — Multi-Tenant Autonomous UGC Creator & Independent Contractor running on Fly.io Sprites with Zero-Secret Connectors (Context.dev, Deepgram, Pinecone, OpenRouter, GitHub, Buffer, Box), per-customer SQLite + Pinecone isolation, Playwright, and FFmpeg.",
   "type": "module",
   "scripts": {
     "dev": "bun run --watch src/server/index.ts",
