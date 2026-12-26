@@ -355,11 +355,26 @@ async function runFinalFrameVisionQa(params: {
   }
 
   try {
+    // Downscale 4-5MB contact-sheet PNG into a crisp ~180KB JPEG so vision models inspect all 6 tiles reliably at detail:high
+    const qaJpgPath = params.qaBeatsPath.replace(/\.png$/i, "-vision.jpg");
+    const conv = await runProc("ffmpeg", [
+      "-y",
+      "-v",
+      "error",
+      "-i",
+      params.qaBeatsPath,
+      "-vf",
+      "scale=1080:-2:flags=lanczos",
+      "-q:v",
+      "4",
+      qaJpgPath,
+    ]);
     const [qaBytes, coverBytes] = await Promise.all([
-      fs.readFile(params.qaBeatsPath),
+      fs.readFile(conv.code === 0 ? qaJpgPath : params.qaBeatsPath),
       fs.readFile(params.coverPath),
     ]);
-    const qaUri = `data:image/png;base64,${qaBytes.toString("base64")}`;
+    const qaMime = conv.code === 0 ? "image/jpeg" : "image/png";
+    const qaUri = `data:${qaMime};base64,${qaBytes.toString("base64")}`;
     const coverUri = `data:image/jpeg;base64,${coverBytes.toString("base64")}`;
 
     const res = await gatewayFetch("openrouter", "/v1/chat/completions", {
@@ -378,7 +393,7 @@ async function runFinalFrameVisionQa(params: {
           {
             role: "system",
             content:
-              'You are a strict broadcast Video QA Inspector. Inspect the 6-frame beat contact sheet and 9:16 cover. FAIL immediately if ANY frame shows internal production cards, "Wardrobe Lock" labels, "BEAT 1/5" debug pills, clipped captions, unreadable text, or blank black frames. Verify real creator portrait photography AND real webpage proof frames are visible. Return JSON: { "pass": true|false, "p0": 0, "p1": 0, "p2": 0, "summary": "concise verdict" }.',
+              'You are a strict broadcast Video QA Inspector. Image 1 is a 3x2 contact sheet of 6 vertical 9:16 video frames (thin dark borders separate the 6 tiles; a dark kinetic caption pill near the bottom and dark code blocks on light webpages are normal). Image 2 is the 9:16 editorial cover. FAIL immediately if ANY tile is an entire solid-black/empty frame, OR shows internal production storyboard cards, "Wardrobe Lock" labels, "BEAT 1/5" debug pills, clipped captions, or unreadable text. Verify real creator portrait photography AND real webpage proof frames are visible across the 6 tiles. Return JSON: { "pass": true|false, "p0": 0, "p1": 0, "p2": 0, "summary": "concise verdict" }.',
           },
           {
             role: "user",
@@ -387,8 +402,8 @@ async function runFinalFrameVisionQa(params: {
                 type: "text",
                 text: `Measured audio: ${params.durationSec}s (window ${params.minDurationSec}-${params.maxDurationSec}s), ${params.lufs} LUFS, ${params.truePeak} dBTP, ${params.silenceCount} silences.\nTranscript: ${params.transcript}`,
               },
-              { type: "image_url", image_url: { url: qaUri } },
-              { type: "image_url", image_url: { url: coverUri } },
+              { type: "image_url", image_url: { url: qaUri, detail: "high" } },
+              { type: "image_url", image_url: { url: coverUri, detail: "high" } },
             ],
           },
         ],
