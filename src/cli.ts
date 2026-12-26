@@ -1,10 +1,16 @@
 #!/usr/bin/env bun
 import { getConnectorSummary } from "./connectors/gateway.ts";
 import { getGitHubUser } from "./connectors/services.ts";
-import { listPersonas, loadCastProfile } from "./pipeline/cast.ts";
+import {
+  createPersonaProfile,
+  listPersonas,
+  loadCastProfile,
+  regenerateProfileCard,
+} from "./pipeline/cast.ts";
 import {
   generateEpisodePitch,
   getJob,
+  respondAsPersona,
   startAssembleUploadedJob,
   startDemoProductionJob,
 } from "./pipeline/studio.ts";
@@ -53,9 +59,57 @@ switch (cmd) {
     console.log(JSON.stringify({ zeroSecretsOnSprite: true, githubUser: gh?.login ?? null, personas, connectors }, null, 2));
     break;
   }
+  case "create-cast": {
+    const brief = getFlag("brief");
+    if (!brief) {
+      console.error('Usage: bun run cli create-cast --brief "..." [--name "..."] [--city "..."] [--niche "..."]');
+      process.exit(1);
+    }
+    const out = await createPersonaProfile({
+      brief,
+      name: getFlag("name"),
+      city: getFlag("city"),
+      niche: getFlag("niche"),
+      age: getFlag("age") ? Number(getFlag("age")) : undefined,
+      voiceGender: getFlag("voice") === "male" ? "male" : "female",
+    });
+    console.log(JSON.stringify({
+      id: out.profile.id,
+      displayName: out.profile.displayName,
+      city: out.profile.bible?.city,
+      wardrobeCount: out.profile.bible?.wardrobe.length,
+      belongingsCount: out.profile.bible?.belongings.length,
+      profileCard: out.profile.profileCardPath,
+      checkpointId: out.checkpointId,
+      pineconeSync: out.pineconeSync,
+    }, null, 2));
+    break;
+  }
+  case "render-card": {
+    const id = getFlag("persona", "sample-creator")!;
+    const out = await regenerateProfileCard(id);
+    console.log("PROFILE CARD READY:", out);
+    break;
+  }
   case "cast": {
     const id = getFlag("persona", "sample-creator")!;
     console.log(JSON.stringify(await loadCastProfile(id), null, 2));
+    break;
+  }
+  case "reply": {
+    const personaId = getFlag("persona", "sample-creator")!;
+    const message = getFlag("message");
+    const channel = (getFlag("channel", "chat") as
+      | "chat"
+      | "tiktok-comment"
+      | "instagram-comment"
+      | "youtube-comment"
+      | "x-reply");
+    if (!message) {
+      console.error('Usage: bun run cli reply --persona <id> --message "..." [--channel chat|tiktok-comment|x-reply]');
+      process.exit(1);
+    }
+    console.log(JSON.stringify(await respondAsPersona({ personaId, message, channel }), null, 2));
     break;
   }
   case "pitch": {
@@ -87,13 +141,21 @@ switch (cmd) {
   default: {
     console.log(`deep-creator-sprite CLI
 
-Commands:
-  status                                  Show connected Sprites Connectors & personas
-  cast --persona <id>                     Inspect Cast Bible & wardrobe rotation
-  pitch --persona <id> [--topic "..."]    Research (Exa) + Memory (Pinecone) + 5-beat Script + Google Flow prompts
+Step 1 — Cast Profile:
+  create-cast --brief "..." [--name "..."] [--city "..."] [--niche "..."]
+  render-card --persona <id>
+  cast --persona <id>
+
+Step 2 — In-Character Agent Responses:
+  reply --persona <id> --message "..." [--channel chat|tiktok-comment|x-reply]
+
+Step 3 — Episode Production:
+  pitch --persona <id> [--topic "..."]
   produce-demo --persona <id> [--topic "..."] [--repo owner/repo]
-                                          Run full autonomous Sprite production end-to-end
-  assemble --persona <id> --slug <slug>   Assemble uploaded Google Flow clips via Deepgram + FFmpeg
+  assemble --persona <id> --slug <slug>
+
+Diagnostics:
+  status
 `);
   }
 }

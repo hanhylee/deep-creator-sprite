@@ -1,6 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { applyReplacements, buildCaptionChunks } from "../src/media/assembler.ts";
-import { extractWardrobeItems, pickNextOutfit, type CastProfile } from "../src/pipeline/cast.ts";
+import {
+  extractWardrobeItems,
+  pickNextOutfit,
+  pickOutfitForWeather,
+  renderPassportMarkdown,
+  type CastProfile,
+  type StructuredCastBible,
+} from "../src/pipeline/cast.ts";
 
 describe("ASR caption chunking & replacements", () => {
   test("applies multi-token phrase replacements preserving trailing punctuation", () => {
@@ -29,29 +36,86 @@ describe("ASR caption chunking & replacements", () => {
   });
 });
 
-describe("Cast Bible wardrobe rotation", () => {
-  test("extracts wardrobe items and avoids repeating yesterday's outfit", () => {
-    const md = `# Test Persona\n## Rotating Wardrobe Closet\n- Day 1 — Olive Jacket: Matte olive jacket.\n- Day 2 — Navy Puffer: Matte navy puffer.\n## Other\n- Ignored`;
-    const items = extractWardrobeItems(md);
-    expect(items).toHaveLength(2);
-    const fakeCast: CastProfile = {
-      id: "test",
+describe("Structured Cast Bible & Weather-Matched Wardrobe", () => {
+  test("selects weather-matched outfit while avoiding yesterday's outfit", () => {
+    const bible: StructuredCastBible = {
+      id: "test-creator",
+      displayName: "Test Creator",
+      age: 24,
+      city: "Vancouver, BC",
+      latitude: 49.28,
+      longitude: -123.12,
+      niche: "Urbanism",
+      archetype: "Local vlogger",
+      creativeReference: "Documentary",
+      cameraOptics: "iPhone 15 Pro",
+      neverChangeIdentityLock: "Locked identity.",
+      wardrobe: [
+        {
+          id: "sunny-hoodie",
+          weatherTag: "Sunny / Crisp",
+          conditionKeys: ["sunny"],
+          name: "Charcoal Hoodie",
+          garments: "Oversized charcoal hoodie",
+          setting: "Main St",
+          referencePrompt: "Sunny still",
+        },
+        {
+          id: "rain-shell",
+          weatherTag: "Rainy / Cold",
+          conditionKeys: ["rain", "cold"],
+          name: "Matte Black Hardshell",
+          garments: "Waterproof shell + clear umbrella",
+          setting: "Wet SkyTrain walkway",
+          referencePrompt: "Rainy still",
+        },
+      ],
+      belongings: [
+        { category: "Smartphone", spec: "Matte black iPhone", referenceNote: "Locked" },
+      ],
+      locations: ["Main St"],
+      storyArcs: [{ name: "Gems", sharePct: 70, description: "Local gems" }],
+      continuityRules: ["Never repeat yesterday's outfit"],
+      bannedAiSlop: ["Never say Hey guys"],
+      voice: {
+        persona_id: "test-creator",
+        deepgram_tts_voice: "aura-2-thalia-en",
+        veo_voice_lock: "Calm voice",
+        target_wpm: 150,
+        max_words_per_8s_clip: 22,
+      },
+      createdAt: "2026-12-26T00:00:00.000Z",
+    };
+
+    const md = renderPassportMarkdown(bible);
+    expect(md).toContain("Character Passport — Test Creator");
+    expect(extractWardrobeItems(md)).toHaveLength(2);
+
+    const cast: CastProfile = {
+      id: bible.id,
       dir: "/tmp/test",
-      displayName: "Test",
+      displayName: bible.displayName,
+      bible,
       passportMd: md,
       personalityMd: "",
-      voiceProfile: {
-        persona_id: "test",
-        deepgram_tts_voice: "aura-2-thalia-en",
-        veo_voice_lock: "",
-        target_wpm: 150,
-        max_words_per_8s_clip: 20,
-      },
-      wardrobeRotation: items,
+      voiceProfile: bible.voice,
+      wardrobeRotation: bible.wardrobe.map((w) => `${w.weatherTag} (${w.name}): ${w.garments}`),
       hasAvatar: false,
-      recentLogRows: ["| 2026-12-25 | ep01 | Day 1 — Olive Jacket | walk | positive | test | PASS |"],
+      hasProfileCard: false,
+      recentLogRows: ["| 2026-12-25 | ep01 | Charcoal Hoodie | walk | positive | test | PASS |"],
       episodes: [],
     };
-    expect(pickNextOutfit(fakeCast)).toContain("Day 2 — Navy Puffer");
+
+    const rainyPick = pickOutfitForWeather(cast, {
+      city: "Vancouver, BC",
+      temperatureC: 5.2,
+      precipitationMm: 1.4,
+      weatherCode: 61,
+      condition: "rain",
+      summary: "Vancouver, BC: 5.2°C, rain",
+      fetchedAt: "2026-12-26T12:00:00Z",
+    });
+    expect(rainyPick).toContain("Matte Black Hardshell");
+    expect(pickNextOutfit(cast)).toContain("Matte Black Hardshell");
   });
 });

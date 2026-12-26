@@ -23,8 +23,10 @@ import { captureWebBroll, renderBeatCardFrame } from "../media/captions.ts";
 import {
   appendEpisodeLog,
   CAST_ROOT,
+  fetchCityWeather,
   loadCastProfile,
-  pickNextOutfit,
+  pickOutfitForWeather,
+  type LiveWeatherSnapshot,
 } from "./cast.ts";
 
 export type JobState =
@@ -55,6 +57,7 @@ export interface EpisodeScriptBundle {
   framing: string;
   tone: "positive-discovery" | "helpful-tip" | "sharp-reality-check";
   outfit: string;
+  weather?: LiveWeatherSnapshot | null;
   brollUrl?: string;
   brollCaption?: string;
   beats: BeatDraft[];
@@ -143,11 +146,11 @@ export async function createSpriteCheckpoint(
   try {
     const res = await runProc("sprite-env", ["checkpoint", "create"]);
     if (res.code === 0) {
-      const m = `${res.stdout} ${res.stderr}`.match(/\b(v\d+|[a-z0-9_-]{4,})\b/i);
+      const m = `${res.stdout} ${res.stderr}`.match(/"local_id"\s*:\s*"([^"]+)"/);
       return m ? `${m[1]} (${comment})` : comment;
     }
   } catch {
-    // Not running on a Sprite (e.g. local dev)
+    // Not running on a Sprite
   }
   return undefined;
 }
@@ -174,7 +177,102 @@ function extractJsonObject(raw: string): Record<string, unknown> {
 }
 
 /**
- * Stage 1 + 2: Live Exa Research + Pinecone Continuity Memory + OpenRouter 5-Beat Scripting.
+ * In-Character Agent Response — uses the EXACT SAME Cast Profile (Identity, Personality Bible,
+ * Belongings, Continuity Rules, Banned AI-Slop list, Live City Weather, and Pinecone Episode Memory)
+ * so both video generation AND direct viewer replies / agent conversations stay 100% in-character.
+ */
+export async function respondAsPersona(params: {
+  personaId: string;
+  message: string;
+  channel?: "chat" | "tiktok-comment" | "instagram-comment" | "youtube-comment" | "x-reply";
+  history?: Array<{ role: "user" | "assistant"; content: string }>;
+}): Promise<{
+  reply: string;
+  personaId: string;
+  displayName: string;
+  channel: string;
+  weather?: LiveWeatherSnapshot | null;
+  memoryUsed: EpisodeMemoryRecord[];
+  model: string;
+}> {
+  const cast = await loadCastProfile(params.personaId);
+  const channel = params.channel || "chat";
+
+  let weather: LiveWeatherSnapshot | null = null;
+  if (cast.bible) {
+    weather = await fetchCityWeather(
+      cast.bible.city,
+      cast.bible.latitude,
+      cast.bible.longitude,
+    ).catch(() => null);
+  }
+
+  const mem = await queryEpisodeMemory(params.personaId, params.message, 4);
+  const memContext = mem.matches.length
+    ? mem.matches
+        .map((m) => `- [${m.date}] ${m.title}: ${m.summary.slice(0, 180)}`)
+        .join("\n")
+    : "No prior episodes logged yet.";
+
+  const bannedList = cast.bible?.bannedAiSlop?.length
+    ? cast.bible.bannedAiSlop.map((x) => `- ${x}`).join("\n")
+    : "- Never use AI buzzwords, forced catchphrases, or robotic politeness.";
+
+  const channelGuidance =
+    channel === "chat"
+      ? "Reply conversationally in 2-4 grounded sentences like texting a smart friend."
+      : `Reply as a crisp public ${channel} (1-2 natural sentences max, under 220 chars, zero hashtag spam, zero brand shilling, human punctuation).`;
+
+  const systemPrompt = `You ARE ${cast.displayName} (${cast.bible?.city || "local creator"}).
+Stay 100% locked to your Cast Profile and Personality Bible below — never break character, never say you are an AI.
+
+ARCHETYPE:
+${cast.bible?.archetype || cast.personalityMd.slice(0, 1000)}
+
+VOICE & CADENCE:
+${cast.voiceProfile.veo_voice_lock}
+
+PERSONALITY BIBLE:
+${cast.personalityMd.slice(0, 1400)}
+
+OWNED BELONGINGS & LOCAL CONTEXT (never contradict these):
+${cast.bible?.belongings.map((b) => `- ${b.category}: ${b.spec}`).join("\n") || ""}
+${weather ? `Today's live weather in ${weather.city}: ${weather.summary}` : ""}
+
+RECENT EPISODE MEMORY (from Pinecone — callback naturally if relevant):
+${memContext}
+
+BANNED AI SLOP HABITS (STRICT):
+${bannedList}
+
+RESPONSE FORMAT:
+${channelGuidance}`;
+
+  const messages: Array<{ role: "system" | "user" | "assistant"; content: string }> = [
+    { role: "system", content: systemPrompt },
+    ...(params.history ?? []).slice(-6),
+    { role: "user", content: params.message },
+  ];
+
+  const llm = await openRouterChat({
+    messages,
+    temperature: 0.7,
+    maxTokens: 360,
+  });
+
+  return {
+    reply: llm.text.trim(),
+    personaId: cast.id,
+    displayName: cast.displayName,
+    channel,
+    weather,
+    memoryUsed: mem.matches,
+    model: llm.model,
+  };
+}
+
+/**
+ * Stage 2: Live City Weather + Exa Research + Pinecone Continuity Memory + OpenRouter 5-Beat Scripting.
  */
 export async function generateEpisodePitch(params: {
   personaId: string;
@@ -182,11 +280,26 @@ export async function generateEpisodePitch(params: {
   job?: ProductionJob;
 }): Promise<EpisodeScriptBundle> {
   const cast = await loadCastProfile(params.personaId);
-  const outfit = pickNextOutfit(cast);
+
+  let weather: LiveWeatherSnapshot | null = null;
+  if (cast.bible) {
+    try {
+      weather = await fetchCityWeather(
+        cast.bible.city,
+        cast.bible.latitude,
+        cast.bible.longitude,
+      );
+      if (params.job) logJob(params.job, `Live weather: ${weather.summary}`);
+    } catch {
+      weather = null;
+    }
+  }
+
+  const outfit = pickOutfitForWeather(cast, weather);
   const today = new Date().toISOString().slice(0, 10);
   const query =
     params.topicHint?.trim() ||
-    "interesting recent developer tools AI agent infrastructure or city urbanism trend 2026";
+    `${cast.bible?.city || ""} ${cast.bible?.niche || "tech urbanism trends"} 2026`.trim();
 
   if (params.job) transitionJob(params.job, "researching", `Querying Exa for "${query}"`);
 
@@ -203,7 +316,6 @@ export async function generateEpisodePitch(params: {
     }
   }
 
-  // Query Pinecone continuity memory to avoid duplicate topics & framing
   const mem = await queryEpisodeMemory(params.personaId, query, 5);
   if (params.job) {
     logJob(
@@ -247,13 +359,14 @@ Follow these strict craft rules:
 
   const userPrompt = `Today's date: ${today}
 Persona ID: ${cast.id} (${cast.displayName})
-Selected today's outfit (rotate daily, do not mention aloud): ${outfit}
+Live Weather: ${weather ? weather.summary : "Mild dry daylight"}
+Selected weather-matched daily outfit (do NOT mention aloud): ${outfit}
 
 CHARACTER PASSPORT:
-${cast.passportMd.slice(0, 1800)}
+${cast.passportMd.slice(0, 2200)}
 
 PERSONALITY BIBLE:
-${cast.personalityMd.slice(0, 1400)}
+${cast.personalityMd.slice(0, 1600)}
 
 VOICE LOCK:
 ${cast.voiceProfile.veo_voice_lock}
@@ -281,9 +394,9 @@ Return JSON with this exact shape:
     {
       "beatNumber": 1,
       "label": "Concrete Hook",
-      "scene": "Specific candid micro-location & camera angle",
+      "scene": "Specific candid micro-location & camera angle matching live weather",
       "spokenLine": "16-24 spoken words, zero filler",
-      "flowPrompt": "Full Google Flow Omni 1.2 Flash prompt embedding verbatim Identity Lock, outfit, scene, physical optics, and Voice Lock",
+      "flowPrompt": "Full Google Flow Omni 1.2 Flash prompt embedding verbatim Identity Lock, today's weather-matched outfit, belongings lock, scene, physical optics, and Voice Lock",
       "emotionNote": "Exact grounded facial/vocal affect"
     }
   ],
@@ -302,7 +415,7 @@ Return JSON with this exact shape:
     ],
     responseFormatJson: true,
     temperature: 0.65,
-    maxTokens: 2600,
+    maxTokens: 2800,
   });
 
   const parsed = extractJsonObject(llm.text);
@@ -343,6 +456,7 @@ Return JSON with this exact shape:
     framing: String(parsed.framing || "first-person-observation"),
     tone,
     outfit,
+    weather,
     brollUrl,
     brollCaption: String(parsed.brollCaption || "Live documentary receipt"),
     beats,
@@ -356,7 +470,6 @@ Return JSON with this exact shape:
     memoryHits: mem.matches,
   };
 
-  // Persist SCRIPT.md, FLOW_PROMPTS.md, CAPTIONS.md, and script.json on the Sprite's persistent disk
   const epDir = path.join(CAST_ROOT, params.personaId, "episodes", slug);
   await fs.mkdir(epDir, { recursive: true });
   await fs.writeFile(
@@ -386,12 +499,9 @@ function renderScriptMarkdown(b: EpisodeScriptBundle): string {
     )
     .join("\n");
   const sources = b.sources.map((s) => `- [${s.title}](${s.url})`).join("\n");
-  return `# ${b.title}\n\n- **Slug:** \`${b.slug}\`\n- **Outfit:** ${b.outfit}\n- **Framing:** ${b.framing}\n- **Tone:** ${b.tone}\n- **B-Roll URL:** ${b.brollUrl || "none"}\n\n## 5-Beat Story\n\n${beatBlocks}\n## Sources\n${sources || "- None"}\n`;
+  return `# ${b.title}\n\n- **Slug:** \`${b.slug}\`\n- **Weather:** ${b.weather?.summary || "n/a"}\n- **Outfit:** ${b.outfit}\n- **Framing:** ${b.framing}\n- **Tone:** ${b.tone}\n- **B-Roll URL:** ${b.brollUrl || "none"}\n\n## 5-Beat Story\n\n${beatBlocks}\n## Sources\n${sources || "- None"}\n`;
 }
 
-/**
- * Independent Vision QA Anomaly Review inspecting qa-beats.png + cover-9x16.jpg + audio-check metrics.
- */
 export async function runVisionQaReview(
   epDir: string,
   assemble: AssembleResult,
@@ -455,17 +565,10 @@ Return strict JSON: { "verdict": "PASS" | "NEEDS_FIX", "p0": 0, "p1": 0, "p2": 0
   return report;
 }
 
-/**
- * Full Autonomous End-to-End Production Run on the Sprite:
- * Research (Exa) → Continuity Check (Pinecone) → Script (OpenRouter) →
- * Checkpoint (Sprite) → Scratch Voice (Deepgram TTS) + Live Web B-Roll (Playwright) →
- * Assembly + Zero-Drift Captions (Deepgram STT + Chromium + FFmpeg -14.5 LUFS) →
- * Vision QA (OpenRouter) → Memory Sync (Pinecone) + GitHub + Box!
- */
 export function startDemoProductionJob(params: {
   personaId: string;
   topicHint?: string;
-  githubRepo?: string; // optional "owner/repo"
+  githubRepo?: string;
 }): ProductionJob {
   const id = `job_${Date.now().toString(36)}`;
   const now = new Date().toISOString();
@@ -511,7 +614,6 @@ export function startDemoProductionJob(params: {
         logJob(job, `Sprite checkpoint created: ${ckpt}`);
       }
 
-      // Generate beat frame + Deepgram Aura-2 voice track per beat
       const clipFiles: string[] = [];
       for (let i = 0; i < bundle.beats.length; i++) {
         const beat = bundle.beats[i];
@@ -542,7 +644,6 @@ export function startDemoProductionJob(params: {
         logJob(job, `Rendered Beat ${i + 1}/${bundle.beats.length} (Deepgram TTS + 9:16 video)`);
       }
 
-      // Capture real live chrome-free documentary B-roll via Playwright inside the Sprite
       const brollPlans: AssemblePlan["broll"] = [];
       if (bundle.brollUrl && /^https?:\/\//i.test(bundle.brollUrl)) {
         try {
@@ -607,7 +708,6 @@ export function startDemoProductionJob(params: {
       job.qa = qa;
       logJob(job, `QA Verdict: ${qa.verdict} (P0:${qa.p0} P1:${qa.p1} P2:${qa.p2})`);
 
-      // Append persistent LOG.md + sync Pinecone, GitHub, Box
       const today = new Date().toISOString().slice(0, 10);
       const updatedLogMd = await appendEpisodeLog(params.personaId, {
         date: today,
@@ -686,9 +786,6 @@ export function startDemoProductionJob(params: {
   return job;
 }
 
-/**
- * Assemble an episode from uploaded Google Flow Ultra (.mp4) clips + assemble_plan.json.
- */
 export function startAssembleUploadedJob(params: {
   personaId: string;
   episodeSlug: string;

@@ -425,3 +425,216 @@ export async function renderBeatCardFrame(params: {
     await browser.close();
   }
 }
+
+export interface ProfileCardInput {
+  id: string;
+  displayName: string;
+  age: number;
+  city: string;
+  niche: string;
+  archetype: string;
+  identityLock: string;
+  voiceLock: string;
+  wardrobe: Array<{ weatherTag: string; name: string; garments: string }>;
+  belongings: Array<{ category: string; spec: string }>;
+  locations: string[];
+  avatarPath?: string;
+}
+
+/**
+ * Render a rich 1400x920 dark-editorial Cast Profile Card (`profile-card.png`)
+ * via headless Chromium inside the Sprite.
+ */
+export async function renderProfileCard(
+  profile: ProfileCardInput,
+  outPngPath: string,
+): Promise<string> {
+  let avatarHtml = `<div class="avatar-mono">${escapeHtml(
+    profile.displayName
+      .split(/\s+/)
+      .map((w) => w[0] || "")
+      .join("")
+      .slice(0, 2)
+      .toUpperCase(),
+  )}</div>`;
+
+  if (profile.avatarPath) {
+    try {
+      const bytes = await fs.readFile(profile.avatarPath);
+      const ext = path.extname(profile.avatarPath).toLowerCase().replace(".", "");
+      const mime = ext === "png" ? "image/png" : "image/jpeg";
+      avatarHtml = `<img class="avatar-img" src="data:${mime};base64,${bytes.toString("base64")}" />`;
+    } catch {
+      // fall back to monogram
+    }
+  }
+
+  const wardrobeHtml = profile.wardrobe
+    .slice(0, 6)
+    .map(
+      (w) => `<div class="w-card">
+        <div class="w-tag">${escapeHtml(w.weatherTag)}</div>
+        <div class="w-name">${escapeHtml(w.name)}</div>
+        <div class="w-desc">${escapeHtml(w.garments.slice(0, 92))}${w.garments.length > 92 ? "…" : ""}</div>
+      </div>`,
+    )
+    .join("");
+
+  const belongingsHtml = profile.belongings
+    .slice(0, 6)
+    .map(
+      (b) => `<div class="b-row">
+        <span class="b-cat">${escapeHtml(b.category)}</span>
+        <span class="b-spec">${escapeHtml(b.spec.slice(0, 96))}${b.spec.length > 96 ? "…" : ""}</span>
+      </div>`,
+    )
+    .join("");
+
+  const locsHtml = profile.locations
+    .slice(0, 6)
+    .map((l) => `<span class="loc-pill">${escapeHtml(l)}</span>`)
+    .join("");
+
+  const browser = await (await getChromium()).launch({ headless: true });
+  try {
+    const context = await browser.newContext({
+      viewport: { width: 1400, height: 920 },
+      deviceScaleFactor: 1,
+    });
+    const page = await context.newPage();
+    await page.setContent(`<!doctype html>
+<html><head><meta charset="utf-8" /><style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    width: 1400px; height: 920px; overflow: hidden;
+    background: radial-gradient(circle at 14% 12%, #1e293b 0%, #0b0e14 68%);
+    color: #eef2ff;
+    font-family: "Liberation Sans", "DejaVu Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+    padding: 34px 38px;
+    display: flex; flex-direction: column; gap: 20px;
+  }
+  .top {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 20px 24px; border-radius: 18px;
+    background: rgba(18, 23, 34, 0.88); border: 1.5px solid #263248;
+  }
+  .id-left { display: flex; align-items: center; gap: 20px; }
+  .avatar-img, .avatar-mono {
+    width: 92px; height: 92px; border-radius: 999px; flex-shrink: 0;
+    border: 3px solid #ffe14d; object-fit: cover;
+  }
+  .avatar-mono {
+    background: linear-gradient(135deg, #ffe14d, #38bdf8);
+    color: #0b0e14; font-size: 34px; font-weight: 800;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .name { font-size: 32px; font-weight: 800; letter-spacing: -0.02em; }
+  .sub { font-size: 15px; color: #94a3b8; margin-top: 4px; }
+  .meta-pills { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+  .pill {
+    font-size: 12px; font-weight: 700; padding: 4px 10px; border-radius: 999px;
+    background: rgba(56, 189, 248, 0.12); color: #38bdf8;
+    border: 1px solid rgba(56, 189, 248, 0.3);
+  }
+  .pill.gold {
+    background: rgba(255, 225, 77, 0.14); color: #ffe14d;
+    border-color: rgba(255, 225, 77, 0.35);
+  }
+  .badge-right {
+    text-align: right; font-size: 12px; color: #94a3b8; letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+  .badge-right strong { display: block; color: #34d399; font-size: 14px; margin-top: 4px; }
+
+  .grid { display: grid; grid-template-columns: 1.05fr 1fr; gap: 18px; flex: 1; min-height: 0; }
+  .col { display: flex; flex-direction: column; gap: 14px; min-height: 0; }
+  .box {
+    background: rgba(18, 23, 34, 0.85); border: 1px solid #252f44;
+    border-radius: 16px; padding: 16px 18px;
+  }
+  .box-title {
+    font-size: 11px; font-weight: 800; text-transform: uppercase;
+    letter-spacing: 0.09em; color: #ffe14d; margin-bottom: 8px;
+  }
+  .lock-text { font-size: 13.5px; line-height: 1.48; color: #e2e8f0; }
+  .voice-text { font-size: 13px; line-height: 1.45; color: #cbd5e1; }
+  .w-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
+  .w-card {
+    background: #0e131d; border: 1px solid #222c40; border-radius: 11px;
+    padding: 9px 11px;
+  }
+  .w-tag { font-size: 10px; font-weight: 700; color: #38bdf8; text-transform: uppercase; letter-spacing: 0.06em; }
+  .w-name { font-size: 13px; font-weight: 700; color: #f8fafc; margin-top: 2px; }
+  .w-desc { font-size: 11.5px; color: #94a3b8; margin-top: 3px; line-height: 1.32; }
+
+  .b-list { display: flex; flex-direction: column; gap: 7px; }
+  .b-row {
+    display: grid; grid-template-columns: 128px 1fr; gap: 10px;
+    font-size: 12px; padding-bottom: 6px; border-bottom: 1px solid #1d2638;
+  }
+  .b-row:last-child { border-bottom: none; padding-bottom: 0; }
+  .b-cat { font-weight: 700; color: #f8fafc; }
+  .b-spec { color: #cbd5e1; line-height: 1.32; }
+
+  .locs { display: flex; flex-wrap: wrap; gap: 7px; }
+  .loc-pill {
+    font-size: 11.5px; padding: 4px 10px; border-radius: 999px;
+    background: #0e131d; border: 1px solid #263248; color: #cbd5e1;
+  }
+</style></head>
+<body>
+  <div class="top">
+    <div class="id-left">
+      ${avatarHtml}
+      <div>
+        <div class="name">${escapeHtml(profile.displayName)}</div>
+        <div class="sub">${escapeHtml(profile.archetype.slice(0, 118))}</div>
+        <div class="meta-pills">
+          <span class="pill gold">CAST ID: ${escapeHtml(profile.id)}</span>
+          <span class="pill">AGE ${profile.age}</span>
+          <span class="pill">${escapeHtml(profile.city)}</span>
+          <span class="pill">${escapeHtml(profile.niche)}</span>
+        </div>
+      </div>
+    </div>
+    <div class="badge-right">
+      Deep Creator Sprite · Cast Bible
+      <strong>LOCKED CONTINUITY PROFILE</strong>
+    </div>
+  </div>
+
+  <div class="grid">
+    <div class="col">
+      <div class="box">
+        <div class="box-title">Never-Change Identity Lock (Verbatim)</div>
+        <div class="lock-text">${escapeHtml(profile.identityLock)}</div>
+      </div>
+      <div class="box">
+        <div class="box-title">Voice &amp; Acoustic Lock</div>
+        <div class="voice-text">${escapeHtml(profile.voiceLock)}</div>
+      </div>
+      <div class="box" style="flex:1">
+        <div class="box-title">Personal Belongings &amp; Continuity Inventory</div>
+        <div class="b-list">${belongingsHtml}</div>
+      </div>
+    </div>
+
+    <div class="col">
+      <div class="box" style="flex:1">
+        <div class="box-title">Weather-Matched Rotating Wardrobe (${profile.wardrobe.length} Outfits)</div>
+        <div class="w-grid">${wardrobeHtml}</div>
+      </div>
+      <div class="box">
+        <div class="box-title">Recurring Locations</div>
+        <div class="locs">${locsHtml}</div>
+      </div>
+    </div>
+  </div>
+</body></html>`);
+    await fs.mkdir(path.dirname(outPngPath), { recursive: true });
+    await page.screenshot({ path: outPngPath });
+    return outPngPath;
+  } finally {
+    await browser.close();
+  }
+}

@@ -60,7 +60,9 @@ export async function searchExa(
 }
 
 /**
- * OpenRouter Connector — LLM scripting, captions, and 2 FPS Vision QA Review.
+ * OpenRouter Connector — LLM scripting, Cast Profile authoring, in-character replies, and Vision QA.
+ * Also supports zero-API-cost subscription CLIs preinstalled on Fly Sprites (`claude`, `codex`, `gemini`)
+ * when CREATOR_LLM_BACKEND=cli is set (for text prompts; vision calls still route through OpenRouter).
  */
 export async function openRouterChat(params: {
   model?: string;
@@ -77,6 +79,29 @@ export async function openRouterChat(params: {
   maxTokens?: number;
   responseFormatJson?: boolean;
 }): Promise<{ text: string; model: string; usage?: Record<string, unknown> }> {
+  const hasImages = params.messages.some((m) => Array.isArray(m.content));
+  if (process.env.CREATOR_LLM_BACKEND === "cli" && !hasImages) {
+    const cliBin = process.env.CREATOR_CLI_BIN || "gemini";
+    const promptText = params.messages
+      .map((m) => `[${m.role.toUpperCase()}]\n${typeof m.content === "string" ? m.content : ""}`)
+      .join("\n\n");
+    const cliArgs =
+      cliBin === "claude"
+        ? ["-p", promptText]
+        : cliBin === "codex"
+          ? ["exec", promptText]
+          : ["-p", promptText];
+    const proc = Bun.spawn([cliBin, ...cliArgs], {
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const out = await new Response(proc.stdout).text();
+    const code = await proc.exited;
+    if (code === 0 && out.trim()) {
+      return { text: out.trim(), model: `sprite-cli:${cliBin}` };
+    }
+  }
+
   const model =
     params.model ||
     process.env.CREATOR_LLM_MODEL ||

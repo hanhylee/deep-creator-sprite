@@ -3,12 +3,21 @@ import path from "node:path";
 import { getConnectorSummary } from "../connectors/gateway.ts";
 import { checkBufferConnector, getGitHubUser } from "../connectors/services.ts";
 import { runProc } from "../media/assembler.ts";
-import { CAST_ROOT, listPersonas, loadCastProfile } from "../pipeline/cast.ts";
+import {
+  CAST_ROOT,
+  createPersonaProfile,
+  fetchCityWeather,
+  listPersonas,
+  loadCastProfile,
+  pickOutfitForWeather,
+  regenerateProfileCard,
+} from "../pipeline/cast.ts";
 import {
   createSpriteCheckpoint,
   generateEpisodePitch,
   getJob,
   listJobs,
+  respondAsPersona,
   startAssembleUploadedJob,
   startDemoProductionJob,
 } from "../pipeline/studio.ts";
@@ -135,14 +144,12 @@ const server = Bun.serve({
     const { pathname } = url;
 
     try {
-      // Static UI
       if (pathname === "/" || pathname === "/index.html") {
         return new Response(Bun.file(path.join(PUBLIC_DIR, "index.html")), {
           headers: { "Content-Type": "text/html; charset=utf-8" },
         });
       }
 
-      // Health + live zero-secret connectors
       if (pathname === "/api/health" && req.method === "GET") {
         const connectors = await getConnectorSummary();
         const ghUser = await getGitHubUser().catch(() => null);
@@ -154,6 +161,8 @@ const server = Bun.serve({
           status: "ok",
           service: "deep-creator-sprite",
           zeroSecretsOnSprite: true,
+          llmBackend: process.env.CREATOR_LLM_BACKEND || "openrouter-connector",
+          llmModel: process.env.CREATOR_LLM_MODEL || "openai/gpt-4.1-mini",
           connectors,
           githubUser: ghUser?.login ?? null,
           buffer,
@@ -161,11 +170,34 @@ const server = Bun.serve({
         });
       }
 
-      // Cast Bible endpoints
+      // --- STEP 1: CAST PROFILE BUILDER & MANAGEMENT ---
       if (pathname === "/api/cast" && req.method === "GET") {
         const ids = await listPersonas();
         const profiles = await Promise.all(ids.map((id) => loadCastProfile(id)));
         return json({ personas: profiles });
+      }
+
+      if (pathname === "/api/cast/create" && req.method === "POST") {
+        const body = (await req.json()) as {
+          brief?: string;
+          name?: string;
+          city?: string;
+          niche?: string;
+          age?: number;
+          voiceGender?: "female" | "male";
+        };
+        if (!body.brief?.trim()) {
+          return json({ error: "brief is required" }, 400);
+        }
+        const created = await createPersonaProfile({
+          brief: body.brief.trim(),
+          name: body.name,
+          city: body.city,
+          niche: body.niche,
+          age: body.age,
+          voiceGender: body.voiceGender,
+        });
+        return json({ ok: true, ...created }, 201);
       }
 
       const castMatch = pathname.match(/^\/api\/cast\/([^/]+)$/);
@@ -175,7 +207,74 @@ const server = Bun.serve({
         return json(profile);
       }
 
-      // Episode detail
+      const weatherMatch = pathname.match(/^\/api\/cast\/([^/]+)\/weather$/);
+      if (weatherMatch && req.method === "GET") {
+        const personaId = safeSegment(weatherMatch[1]);
+        const cast = await loadCastProfile(personaId);
+        if (!cast.bible) return json({ weather: null, recommendedOutfit: pickOutfitForWeather(cast, null) });
+        const weather = await fetchCityWeather(
+          cast.bible.city,
+          cast.bible.latitude,
+          cast.bible.longitude,
+        ).catch(() => null);
+        return json({
+          weather,
+          recommendedOutfit: pickOutfitForWeather(cast, weather),
+        });
+      }
+
+      const avatarMatch = pathname.match(/^\/api\/cast\/([^/]+)\/avatar$/);
+      if (avatarMatch && req.method === "POST") {
+        const personaId = safeSegment(avatarMatch[1]);
+        const form = await req.formData();
+        const file = form.get("file");
+        if (!(file instanceof File)) {
+          return json({ error: "file is required" }, 400);
+        }
+        const ext = file.name.toLowerCase().endsWith(".png") ? ".png" : ".jpg";
+        const dest = path.join(CAST_ROOT, personaId, `avatar-orig${ext}`);
+        await fs.writeFile(dest, Buffer.from(await file.arrayBuffer()));
+        await regenerateProfileCard(personaId).catch(() => {});
+        return json({ ok: true, avatar: `avatar-orig${ext}` });
+      }
+
+      const cardRefreshMatch = pathname.match(/^\/api\/cast\/([^/]+)\/render-card$/);
+      if (cardRefreshMatch && req.method === "POST") {
+        const personaId = safeSegment(cardRefreshMatch[1]);
+        const cardPath = await regenerateProfileCard(personaId);
+        return json({ ok: true, profileCardPath: cardPath });
+      }
+
+      // In-character Agent Response (chat & social comment replies grounded in Cast Profile + Pinecone)
+      const respondMatch = pathname.match(/^\/api\/cast\/([^/]+)\/respond$/);
+      if (respondMatch && req.method === "POST") {
+        const personaId = safeSegment(respondMatch[1]);
+        const body = (await req.json()) as {
+          message?: string;
+          channel?: "chat" | "tiktok-comment" | "instagram-comment" | "youtube-comment" | "x-reply";
+          history?: Array<{ role: "user" | "assistant"; content: string }>;
+        };
+        if (!body.message?.trim()) {
+          return json({ error: "message is required" }, 400);
+        }
+        const out = await respondAsPersona({
+          personaId,
+          message: body.message.trim(),
+          channel: body.channel,
+          history: body.history,
+        });
+        return json({ ok: true, ...out });
+      }
+
+      const castFileMatch = pathname.match(/^\/api\/cast\/([^/]+)\/file\/(.+)$/);
+      if (castFileMatch && req.method === "GET") {
+        const personaId = safeSegment(castFileMatch[1]);
+        const relParts = castFileMatch[2].split("/").map(safeSegment);
+        const target = path.join(CAST_ROOT, personaId, ...relParts);
+        return serveFileWithRange(target, req);
+      }
+
+      // --- STEP 2: EPISODE STUDIO ---
       const epMatch = pathname.match(/^\/api\/episodes\/([^/]+)\/([^/]+)$/);
       if (epMatch && req.method === "GET") {
         const personaId = safeSegment(epMatch[1]);
@@ -183,7 +282,6 @@ const server = Bun.serve({
         return json(await inspectEpisodeFiles(personaId, slug));
       }
 
-      // Pitch only (Exa + Pinecone + OpenRouter -> SCRIPT.md + Google Flow prompts)
       if (pathname === "/api/episodes/pitch" && req.method === "POST") {
         const body = (await req.json()) as {
           personaId?: string;
@@ -197,7 +295,6 @@ const server = Bun.serve({
         return json({ ok: true, script: bundle });
       }
 
-      // Full autonomous demo production job
       if (pathname === "/api/episodes/produce-demo" && req.method === "POST") {
         const body = (await req.json()) as {
           personaId?: string;
@@ -213,7 +310,6 @@ const server = Bun.serve({
         return json({ ok: true, job }, 202);
       }
 
-      // Upload real Google Flow Ultra clips or B-roll into an episode
       const uploadMatch = pathname.match(
         /^\/api\/episodes\/([^/]+)\/([^/]+)\/upload$/,
       );
@@ -243,7 +339,6 @@ const server = Bun.serve({
         return json({ ok: true, saved, dir: targetSubdir });
       }
 
-      // Trigger assembly on uploaded Google Flow clips
       const assembleMatch = pathname.match(
         /^\/api\/episodes\/([^/]+)\/([^/]+)\/assemble$/,
       );
@@ -254,7 +349,6 @@ const server = Bun.serve({
         return json({ ok: true, job }, 202);
       }
 
-      // Production Jobs
       if (pathname === "/api/jobs" && req.method === "GET") {
         return json({ jobs: listJobs() });
       }
@@ -265,7 +359,6 @@ const server = Bun.serve({
         return json(job);
       }
 
-      // Sprite Checkpoints
       if (pathname === "/api/checkpoints" && req.method === "GET") {
         return json({ output: await listSpriteCheckpoints() });
       }
@@ -279,7 +372,6 @@ const server = Bun.serve({
         return json({ ok: Boolean(created), checkpoint: created ?? null });
       }
 
-      // Media streaming for final.mp4, cover-9x16.jpg, qa-beats.png, etc.
       const mediaMatch = pathname.match(
         /^\/api\/media\/([^/]+)\/([^/]+)\/(.+)$/,
       );
