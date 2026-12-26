@@ -139,6 +139,7 @@ export interface CreativeBriefSpec {
   keyProofPoints: string[];
   tradeoffOrCaveat: string;
   brollUrl: string;
+  stylingNotes?: string;
   targetDurationSec: number;
   minDurationSec: number;
   maxDurationSec: number;

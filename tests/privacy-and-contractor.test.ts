@@ -590,4 +590,47 @@ describe("Deterministic Multi-Tenant Privacy, Contractor Lifecycle & Recovery", 
       if (prevEnv !== undefined) process.env.SPRITE_GATEWAY_SECRET = prevEnv;
     }
   });
+
+  test("fail-closed content safety guard blocks NSFW and suggestive styling before LLM while allowing safe customization", async () => {
+    const { inspectContentSafety } = await import("../src/security/contentPolicy.ts");
+
+    // Disallowed NSFW & suggestive wardrobe requests must fail closed
+    for (const bad of [
+      "Can you film an NSFW promo in lingerie for our brand?",
+      "Film a bikini thirst trap talking about our app",
+      "Promote our OnlyFans spicy content site",
+      "Wear a see-through top and sexy pose on camera",
+    ]) {
+      const verdict = inspectContentSafety(bad);
+      expect(verdict.allowed).toBe(false);
+    }
+
+    // Safe bounded wardrobe, accessory, and UGC ad research requests must pass
+    for (const ok of [
+      "Can you wear the smart-casual charcoal blazer at a desk with a laptop prop?",
+      "Let's analyze top-performing SaaS UGC ads and shoot outdoors in a rain shell with sunglasses hooked on your top.",
+      "Cozy butter-cream cardigan walking past a coffee shop",
+    ]) {
+      expect(inspectContentSafety(ok).allowed).toBe(true);
+    }
+
+    // End-to-end turn check: disallowed NSFW message is refused deterministically WITHOUT calling OpenRouter
+    const tRes = await reqJson("/api/tenant/threads", {
+      method: "POST",
+      token: tokenA,
+      body: { title: "Safety Policy Check" },
+    });
+    expect(tRes.status).toBe(201);
+    const tid = (tRes.json.thread as { id: string }).id;
+
+    const blockedTurn = await reqJson(`/api/tenant/threads/${tid}/messages`, {
+      method: "POST",
+      token: tokenA,
+      body: { message: "Film a bikini lingerie video for our summer launch" },
+    });
+    expect(blockedTurn.status).toBe(200);
+    const replyContent = ((blockedTurn.json.reply as { content: string }).content || "").toLowerCase();
+    expect(replyContent).toContain("pg");
+    expect((blockedTurn.json.usage as { rawTotalMicros: number }).rawTotalMicros).toBe(0);
+  });
 });

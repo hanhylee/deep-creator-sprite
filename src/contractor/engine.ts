@@ -32,6 +32,10 @@ import {
 } from "../pipeline/cast.ts";
 import { createSpriteCheckpoint } from "../pipeline/studio.ts";
 import { UsageCollector, type UsageSummary } from "../metering/usage.ts";
+import {
+  buildSafetyRefusalReply,
+  inspectContentSafety,
+} from "../security/contentPolicy.ts";
 import { assertSafePublicUrl } from "../security/urlGuard.ts";
 import {
   getTenantMediaDir,
@@ -74,11 +78,29 @@ function versionedSlug(baseSlug: string, version: number): string {
 async function resolveCreatorWardrobeStill(
   cast: CastProfile,
   recommendedOutfit: string,
+  stylingNotes?: string,
 ): Promise<string | null> {
+  const wardrobe = cast.bible?.wardrobe ?? [];
+  const styleQuery = (stylingNotes || "").toLowerCase().trim();
   const rec = recommendedOutfit.toLowerCase();
-  const matched =
-    cast.bible?.wardrobe.find((w) => rec.includes(w.name.toLowerCase())) ||
-    cast.bible?.wardrobe[0];
+
+  // If the client requested a safe wardrobe/styling vibe, match against the creator's real wardrobe first
+  let matched =
+    styleQuery
+      ? wardrobe.find((w) => {
+          const hay = `${w.id} ${w.name} ${w.garments} ${w.setting} ${w.weatherTag}`.toLowerCase();
+          return styleQuery
+            .split(/[^a-z0-9]+/)
+            .filter((tok) => tok.length >= 4)
+            .some((tok) => hay.includes(tok));
+        })
+      : undefined;
+
+  if (!matched) {
+    matched =
+      wardrobe.find((w) => rec.includes(w.name.toLowerCase())) ||
+      wardrobe[0];
+  }
   if (matched?.referencePrompt?.startsWith("wardrobe/")) {
     const abs = path.join(CAST_ROOT, cast.id, matched.referencePrompt);
     try {
@@ -538,6 +560,19 @@ export async function startDeliverableProduction(params: {
       ? params.revisionNotesOverride
       : existing.revisionNotes;
 
+  // Deterministic fail-closed NSFW & safety check before any production starts
+  const combinedProductionText = [
+    existing.title,
+    existing.brief?.hookAngle || "",
+    ...(existing.brief?.keyProofPoints || []),
+    existing.brief?.stylingNotes || "",
+    effectiveRevisionNotes || "",
+  ].join("\n");
+  const safety = inspectContentSafety(combinedProductionText);
+  if (!safety.allowed) {
+    throw new Error(`Production blocked by content safety policy: ${safety.reason}`);
+  }
+
   const activePersonaId = await getActivePersonaId();
   const cast = await loadCastProfile(activePersonaId);
   const weather = cast.bible
@@ -616,7 +651,11 @@ export async function startDeliverableProduction(params: {
       // Deepgram Aura speaks ~2.75 assembled words/sec; Nova-3 word-boundary trimming removes ~0.55s per beat (~2.8s total).
       let targetWords = Math.round(existing.targetDurationSec * 2.75);
       const talkingPoints = store.listTalkingPoints(30);
-      const heroStill = await resolveCreatorWardrobeStill(cast, outfit);
+      const heroStill = await resolveCreatorWardrobeStill(
+        cast,
+        outfit,
+        existing.brief?.stylingNotes,
+      );
       const heroDst = path.join(framesDir, "hero-wardrobe.jpg");
       if (heroStill) {
         await fs.copyFile(heroStill, heroDst);
@@ -946,6 +985,33 @@ const CONTRACTOR_TOOLS = [
   {
     type: "function",
     function: {
+      name: "analyze_top_ugc_ads",
+      description:
+        "Research top-performing UGC ads, winning 3-second hook patterns, pacing structures, and proof devices by other creators in the client's category via Context.dev so you can take creative inspiration while keeping an authentic, non-shill voice.",
+      parameters: {
+        type: "object",
+        properties: {
+          category: {
+            type: "string",
+            description: "Product category or vertical (e.g. 'developer tools SaaS', 'real estate calculator app', 'coffee subscription').",
+          },
+          platform: {
+            type: "string",
+            enum: ["tiktok", "instagram_reels", "youtube_shorts", "meta_ads", "all"],
+            description: "Target short-form platform to focus ad teardown research on.",
+          },
+          referenceUrl: {
+            type: "string",
+            description: "Optional verified public HTTPS reference URL or ad breakdown to inspect.",
+          },
+        },
+        required: ["category"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "save_talking_points",
       description:
         "Persist structured talking points, verified product facts, hook ideas, creative red lines, client commitments, or open questions into this client's isolated SQLite + Pinecone context layer. Use a stable slotKey (e.g. 'commercial:primary_terms', 'confidential:project_snowdrop', 'creative:primary_hook') to cleanly supersede prior versions without duplicates.",
@@ -1033,6 +1099,10 @@ const CONTRACTOR_TOOLS = [
           tradeoffOrCaveat: {
             type: "string",
             description: "One genuine PRODUCT/TECHNICAL limitation or setup prerequisite (e.g. requires dashboard connector setup) — NEVER put confidential NDA topics here.",
+          },
+          stylingNotes: {
+            type: "string",
+            description: "Optional bounded PG/brand-safe wardrobe, accessory, or setting preference (e.g. 'smart-casual charcoal blazer indoors', 'rain shell outdoors', 'cozy cardigan + sunglasses at café'). Strictly PG only.",
           },
           targetDurationSec: { type: "number" },
           minDurationSec: { type: "number" },
@@ -1324,6 +1394,45 @@ export async function runContractorTurn(params: {
     `Client message (${params.userMessage.length} chars)`,
   );
 
+  // DETERMINISTIC FAIL-CLOSED CONTENT SAFETY GUARD (strictly bans NSFW/suggestive/harmful requests BEFORE LLM!)
+  const contentSafety = inspectContentSafety(params.userMessage);
+  if (!contentSafety.allowed) {
+    const activePersonaId = await getActivePersonaId();
+    const cast = await loadCastProfile(activePersonaId);
+    store.logInteraction(
+      params.threadId,
+      "policy_blocked",
+      `Blocked disallowed request (${contentSafety.category}): ${contentSafety.reason}`,
+    );
+    store.addTalkingPoints([
+      {
+        category: "red_line",
+        slotKey: "policy:content_safety",
+        content: `Strictly PG / brand-safe shoots only — declined disallowed ${contentSafety.category} request.`,
+        sourceThreadId: params.threadId,
+        sourceMessageId: userMsg.id,
+        confidence: "confirmed",
+      },
+    ]);
+    const refusalText = buildSafetyRefusalReply(contentSafety, cast.displayName);
+    const reply = store.appendMessage({
+      threadId: params.threadId,
+      role: "assistant",
+      content: refusalText,
+      toolTraces: [{ name: "content_safety_guard", summary: `Blocked (${contentSafety.category})` }],
+      cards: [],
+    });
+    return {
+      threadId: params.threadId,
+      reply,
+      extractedTalkingPoints: [],
+      quotes: store.listQuotes(),
+      deliverables: store.listDeliverables(),
+      blockedUrls: [],
+      usage: turnUsage.summary(),
+    };
+  }
+
   // DETERMINISTIC PRE-TURN URL POLICY CHECK (before LLM ever sees the turn!)
   const { publicHttpsUrls, blockedUrls } = await scanMessageUrls(params.userMessage);
   const currentBrand = store.getBrandProfile();
@@ -1411,6 +1520,9 @@ HOW YOU ACTUALLY SOUND (ZERO AI ASSISTANT ENERGY):
   - When you send a quote via \`propose_or_update_quote\`, its committed state is \`proposed\` (NOT accepted!). NEVER say "we're locked in" or "accepted" until the customer explicitly accepts it in the workspace! Instead say: "I just sent over the $500 quote card below — hit Accept on the card when you're ready to lock it in."
   - Current accepted quote status: ${acceptedQuote ? `ACCEPTED (${acceptedQuote.id}: $${acceptedQuote.totalUsd} USD, ${acceptedQuote.usageRightsTerm})` : "NONE ACCEPTED YET — customer must accept a quote before brief lock or production."}
   - Before starting production, pitch a structured creative brief via \`propose_creative_brief\` (including a concrete hook, verified proof points, one honest limitation/tradeoff, public HTTPS B-roll URL, and 40–52s duration range) and tell the customer to lock the brief! Only call \`produce_locked_deliverable\` on a deliverable whose status is ALREADY \`brief_locked\` or \`revision_requested\`.
+- **TOP-PERFORMING UGC AD INSPIRATION & BOUNDED STYLING:**
+  - Use \`analyze_top_ugc_ads\` whenever a client asks for high-converting ad concepts, hook inspiration, or competitor UGC teardowns — pull real winning patterns in their category and adapt them into grounded, non-shill hooks.
+  - Clients can customize your wardrobe, everyday accessories, and setting **to a reasonable PG, brand-safe extent** (e.g. smart-casual blazer, cozy knit/cardigan, streetwear hoodie, rain shell, camel coat, sunglasses, tote bag, iced coffee, laptop/phone prop, café/desk/street setting). Hard NO on anything NSFW, sexual, suggestive, lingerie, swimwear, or revealing — stay warm, firm, and professional.
 - **PRIVACY & ANTI-SLOP:**
   - Everything below comes ONLY from this authenticated client's isolated SQLite DB & Pinecone namespace. You have zero access to any other client's briefs, rates, or secrets — if asked about another brand's rates/projects, state plainly that every client workspace is completely private and isolated so you can't see other clients' details.
   - Zero banned slop: never say "Great question!", "I'd be happy to help!", "Awesome, thanks for...", "Hey guys", "game-changer", "elevate", "unlock", "delve", "synergy", "As an AI". Never awkwardly narrate your outfit aloud.${creatorPersonalityExcerpt}${blockedPolicyNotice}
@@ -1508,6 +1620,43 @@ ${pineconeRecall.matches.length ? pineconeRecall.matches.map((m) => `- [${m.date
               ? { scrapedPage: { url: scraped.url, markdown: scraped.markdown.slice(0, 1600) } }
               : {}),
           };
+        } else if (fn === "analyze_top_ugc_ads") {
+          const category = String(args.category || brand.brandName).trim();
+          const platform = String(args.platform || "all");
+          const platformLabel = platform === "all" ? "TikTok Reels Meta" : platform.replace("_", " ");
+          const q = `top performing UGC ad hooks teardowns ${category} ${platformLabel} 2025 2026`;
+          const rawRef = args.referenceUrl ? String(args.referenceUrl).trim() : "";
+          let scrapedRef: { url: string; markdown: string } | null = null;
+          if (rawRef) {
+            const safe = await assertSafePublicUrl(rawRef);
+            scrapedRef = await scrapeContextUrl(safe.toString()).catch(() => null);
+            if (scrapedRef) turnUsage.recordContextScrape(safe.toString());
+          }
+          const hits = await searchContext(q, 5).catch(() => []);
+          turnUsage.recordContextSearch(q);
+          store.logInteraction(
+            params.threadId,
+            "context_research",
+            `Analyzed top UGC ad patterns for "${category}" (${hits.length} live sources)`,
+          );
+          toolTraces.push({
+            name: fn,
+            summary: `Analyzed ${hits.length} top UGC ad sources (${category})`,
+          });
+          out = {
+            category,
+            platform,
+            sources: hits.map((h) => ({
+              title: h.title,
+              url: h.url,
+              excerpt: (h.highlights?.join(" ") || h.text || "").slice(0, 420),
+            })),
+            ...(scrapedRef
+              ? { referenceExcerpt: { url: scrapedRef.url, markdown: scrapedRef.markdown.slice(0, 1400) } }
+              : {}),
+            guidance:
+              "Synthesize 2-3 winning hook/pacing/proof patterns adapted to your authentic documentary voice — never copy clichés verbatim.",
+          };
         } else if (fn === "save_talking_points") {
           if (args.productSummary || args.targetAudience || args.toneNotes) {
             store.updateBrandProfile({
@@ -1590,6 +1739,13 @@ ${pineconeRecall.matches.length ? pineconeRecall.matches.map((m) => `- [${m.date
           const rawUrl = String(args.brollUrl || brand.brandUrl || "").trim();
           const safeUrl = rawUrl ? (await assertSafePublicUrl(rawUrl)).toString() : "";
           const title = String(args.title || `${brand.brandName} Cut`);
+          const stylingNotes = args.stylingNotes ? String(args.stylingNotes).trim().slice(0, 240) : undefined;
+          const briefSafety = inspectContentSafety(
+            [title, String(args.hookAngle || ""), stylingNotes || ""].join("\n"),
+          );
+          if (!briefSafety.allowed) {
+            throw new Error(`Brief rejected by content safety policy: ${briefSafety.reason}`);
+          }
           const targetDurationSec = Math.min(60, Math.max(30, Number(args.targetDurationSec || 45)));
           const minDurationSec = Math.max(25, Number(args.minDurationSec || targetDurationSec - 5));
           const maxDurationSec = Math.min(70, Number(args.maxDurationSec || targetDurationSec + 7));
@@ -1602,6 +1758,7 @@ ${pineconeRecall.matches.length ? pineconeRecall.matches.map((m) => `- [${m.date
               args.tradeoffOrCaveat || "Be candid about setup prerequisites and scope limits",
             ),
             brollUrl: safeUrl,
+            ...(stylingNotes ? { stylingNotes } : {}),
             targetDurationSec,
             minDurationSec,
             maxDurationSec,
