@@ -1,0 +1,396 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Deep Creator Pill</title>
+<style>
+  :root {
+    --pill-bg: rgba(13, 17, 26, 0.92);
+    --panel: rgba(18, 24, 38, 0.96);
+    --border: rgba(148, 163, 184, 0.22);
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --accent: #ffe14d;
+    --ok: #34d399;
+    --rec: #fb7185;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%; background: transparent; color: var(--text);
+    font-family: var(--sans); overflow: hidden;
+    display: flex; flex-direction: column; justify-content: flex-end; align-items: center;
+    padding: 8px;
+  }
+
+  .drawer {
+    width: 100%; max-width: 430px; flex: 1; min-height: 0; margin-bottom: 10px;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 20px;
+    box-shadow: 0 24px 60px rgba(0,0,0,0.62); backdrop-filter: blur(18px);
+    display: none; flex-direction: column; overflow: hidden;
+  }
+  .drawer.open { display: flex; }
+
+  .drawer-hdr {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 10px 14px; border-bottom: 1px solid var(--border);
+    -webkit-app-region: drag;
+  }
+  .drawer-hdr * { -webkit-app-region: no-drag; }
+  .drawer-hdr select {
+    background: rgba(11, 14, 20, 0.85); color: var(--text);
+    border: 1px solid var(--border); border-radius: 8px; padding: 4px 8px; font-size: 12px;
+  }
+  .mini-btn {
+    background: rgba(255,255,255,0.06); color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 4px 9px; font-size: 11.5px; font-weight: 600; cursor: pointer;
+  }
+  .mini-btn:hover { border-color: var(--accent); color: var(--accent); }
+
+  .feed {
+    flex: 1; overflow: auto; padding: 12px; display: flex; flex-direction: column; gap: 10px;
+  }
+  .msg { padding: 9px 12px; border-radius: 12px; font-size: 13px; line-height: 1.45; white-space: pre-wrap; }
+  .msg.user { align-self: flex-end; max-width: 85%; background: #1e293b; border: 1px solid #334155; }
+  .msg.bot { align-self: flex-start; max-width: 92%; background: rgba(11, 14, 20, 0.8); border: 1px solid var(--border); }
+  .card-mini {
+    background: rgba(11, 14, 20, 0.9); border: 1px solid var(--border); border-radius: 12px;
+    padding: 10px; display: flex; flex-direction: column; gap: 8px; font-size: 12px;
+  }
+  .card-mini img, .card-mini video { width: 100%; border-radius: 9px; display: block; }
+  .card-mini video { max-height: 300px; background: #000; object-fit: contain; }
+  .text-row {
+    display: flex; gap: 6px; padding: 8px 10px; border-top: 1px solid var(--border);
+  }
+  .text-row input {
+    flex: 1; background: rgba(11, 14, 20, 0.85); color: var(--text);
+    border: 1px solid var(--border); border-radius: 9px; padding: 7px 10px; font-size: 12.5px; outline: none;
+  }
+
+  /* FLOATING SKYDIVE / MELONTOK PILL */
+  .pill-bar {
+    width: 100%; max-width: 372px; height: 58px; flex-shrink: 0;
+    background: var(--pill-bg); border: 1.5px solid var(--border); border-radius: 999px;
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.58); backdrop-filter: blur(20px);
+    padding: 6px 10px 6px 8px;
+    display: flex; align-items: center; gap: 10px;
+    -webkit-app-region: drag;
+    transition: border-color 0.2s ease, box-shadow 0.2s ease;
+  }
+  .pill-bar.listening {
+    border-color: var(--rec);
+    box-shadow: 0 0 0 3px rgba(251, 113, 133, 0.22), 0 14px 36px rgba(0,0,0,0.65);
+  }
+  .pill-bar.working {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px rgba(255, 225, 77, 0.16), 0 14px 36px rgba(0,0,0,0.65);
+  }
+  .pill-bar button { -webkit-app-region: no-drag; }
+
+  .avatar-dot {
+    width: 42px; height: 42px; border-radius: 999px; flex-shrink: 0;
+    background: linear-gradient(135deg, var(--accent), #38bdf8);
+    color: #0b0e14; font-weight: 800; font-size: 15px;
+    display: flex; align-items: center; justify-content: center;
+    border: none; cursor: pointer;
+  }
+  .pill-mid { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .pill-name { font-size: 12.5px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pill-status { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-family: var(--mono); }
+  #wave { width: 100%; height: 18px; display: none; }
+  .pill-bar.listening #wave { display: block; }
+  .pill-bar.listening .pill-status { display: none; }
+
+  .mic-btn {
+    width: 42px; height: 42px; border-radius: 999px; flex-shrink: 0;
+    border: 1.5px solid rgba(255, 225, 77, 0.45); background: rgba(255, 225, 77, 0.12);
+    color: var(--accent); font-size: 17px; cursor: pointer;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .pill-bar.listening .mic-btn {
+    background: var(--rec); border-color: var(--rec); color: #fff;
+  }
+</style>
+</head>
+<body>
+  <div class="drawer" id="drawer">
+    <div class="drawer-hdr">
+      <select id="personaSel"></select>
+      <div style="display:flex;gap:6px">
+        <button class="mini-btn" id="btnOpenFull">Full Studio</button>
+        <button class="mini-btn" id="btnCollapse">Hide</button>
+      </div>
+    </div>
+    <div class="feed" id="feed">
+      <div style="font-size:12px;color:var(--muted);text-align:center;padding:18px 8px">
+        Click the mic (or press <b>Cmd/Ctrl+Shift+Space</b>) and speak naturally — transcribed via Deepgram Nova-3 on your Fly Sprite.
+      </div>
+    </div>
+    <div class="text-row">
+      <input type="text" id="txtInput" placeholder="Or type to your Sprite agent..." />
+      <button class="mini-btn" id="btnTxtSend">Send</button>
+    </div>
+  </div>
+
+  <div class="pill-bar" id="pillBar">
+    <button class="avatar-dot" id="btnToggle" title="Expand / Collapse Drawer">DC</button>
+    <div class="pill-mid">
+      <div class="pill-name" id="pillName">Deep Creator Sprite</div>
+      <div class="pill-status" id="pillStatus">Ready · Zero-Secret Sprite</div>
+      <canvas id="wave" width="180" height="18"></canvas>
+    </div>
+    <button class="mic-btn" id="btnMic" title="Talk to Sprite (Deepgram Nova-3)">🎙</button>
+  </div>
+
+<script>
+let personas = [];
+let currentPersona = "sora-kim";
+let threadId = null;
+let drawerOpen = false;
+let recording = false;
+let mediaRecorder = null;
+let audioChunks = [];
+let analyser = null;
+let waveRaf = null;
+const jobPollers = new Map();
+
+function esc(s) {
+  return String(s ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+}
+
+function setExpanded(open) {
+  drawerOpen = open;
+  document.getElementById("drawer").classList.toggle("open", open);
+  window.pillBridge?.setExpanded?.(open);
+}
+
+function setStatus(text, mode = "idle") {
+  const bar = document.getElementById("pillBar");
+  bar.classList.remove("listening", "working");
+  if (mode === "listening") bar.classList.add("listening");
+  if (mode === "working") bar.classList.add("working");
+  document.getElementById("pillStatus").textContent = text;
+}
+
+async function api(path, opts) {
+  const res = await fetch(path, opts);
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  return data;
+}
+
+async function init() {
+  try {
+    const data = await api("/api/cast");
+    personas = data.personas || [];
+    const sel = document.getElementById("personaSel");
+    sel.innerHTML = "";
+    for (const p of personas) {
+      const opt = document.createElement("option");
+      opt.value = p.id;
+      opt.textContent = p.displayName;
+      sel.appendChild(opt);
+    }
+    if (personas.length && !personas.some((p) => p.id === currentPersona)) {
+      currentPersona = personas[0].id;
+    }
+    sel.value = currentPersona;
+    updatePersonaBadge();
+  } catch {
+    setStatus("Waiting for Sprite on :8080...");
+  }
+}
+
+function updatePersonaBadge() {
+  const p = personas.find((x) => x.id === currentPersona);
+  if (!p) return;
+  document.getElementById("pillName").textContent = p.displayName;
+  const initials = p.displayName.split(/\s+/).map((w) => w[0] || "").join("").slice(0, 2).toUpperCase();
+  document.getElementById("btnToggle").textContent = initials || "DC";
+}
+
+function renderCard(card) {
+  const d = card.data || {};
+  if (card.type === "profile_card") {
+    return `<div class="card-mini">
+      <strong>${esc(d.displayName)} · ${esc(d.city || "")}</strong>
+      ${d.cardUrl ? `<img src="${esc(d.cardUrl)}" alt="Profile Card" />` : ""}
+    </div>`;
+  }
+  if (card.type === "pitch_cards") {
+    return `<div class="card-mini">
+      <strong>3 Pitches (${esc(d.weather?.summary || "Live")})</strong>
+      ${(d.pitches || []).map((p) => `<div style="padding:6px;background:rgba(255,255,255,0.04);border-radius:8px">
+        <div style="color:var(--accent);font-weight:700">#${p.number} ${esc(p.title)}</div>
+        <div style="color:var(--muted);margin-top:2px">"${esc(p.hook)}"</div>
+        <button class="mini-btn" style="margin-top:5px" onclick="sendText('Produce pitch #${p.number}: ${esc(p.title).replace(/'/g,"")}')">Produce #${p.number}</button>
+      </div>`).join("")}
+    </div>`;
+  }
+  if (card.type === "episode_job") {
+    const jid = esc(d.jobId);
+    setTimeout(() => pollJob(d.jobId), 100);
+    return `<div class="card-mini" id="pjob-${jid}"><strong>Rendering on Sprite (${jid})...</strong></div>`;
+  }
+  if (card.type === "persona_reply") {
+    return `<div class="card-mini"><strong>${esc(d.displayName)} (${esc(d.channel)})</strong><div>"${esc(d.reply)}"</div></div>`;
+  }
+  return "";
+}
+
+function pollJob(jobId) {
+  if (jobPollers.has(jobId)) return;
+  const tick = async () => {
+    try {
+      const job = await api(`/api/jobs/${encodeURIComponent(jobId)}`);
+      setStatus(`Sprite: ${job.state}`, job.state === "ready" ? "idle" : "working");
+      const el = document.getElementById(`pjob-${jobId}`);
+      if (!el) { clearInterval(jobPollers.get(jobId)); jobPollers.delete(jobId); return; }
+      if (job.state === "ready") {
+        clearInterval(jobPollers.get(jobId));
+        jobPollers.delete(jobId);
+        const base = `/api/media/${encodeURIComponent(job.personaId)}/${encodeURIComponent(job.episodeSlug)}`;
+        el.innerHTML = `<strong>Master Ready · ${job.assemble?.durationSec}s · ${job.assemble?.audioCheck?.integrated_lufs} LUFS · QA ${job.qa?.verdict}</strong>
+          <video controls playsinline poster="${base}/cover-9x16.jpg" src="${base}/final.mp4"></video>`;
+        setExpanded(true);
+      } else {
+        el.innerHTML = `<strong>${esc(job.state)}</strong><div style="font-family:var(--mono);font-size:11px;color:var(--muted)">${esc((job.logs || []).slice(-3).join("\n"))}</div>`;
+      }
+    } catch {}
+  };
+  tick();
+  jobPollers.set(jobId, setInterval(tick, 2500));
+}
+
+function appendTurn(userText, reply) {
+  const feed = document.getElementById("feed");
+  if (feed.children.length === 1 && !feed.children[0].classList.contains("msg")) {
+    feed.innerHTML = "";
+  }
+  feed.innerHTML += `<div class="msg user">${esc(userText)}</div>`;
+  if (reply) {
+    feed.innerHTML += `<div class="msg bot">${esc(reply.content)}</div>`;
+    for (const c of reply.cards || []) feed.innerHTML += renderCard(c);
+  }
+  feed.scrollTop = feed.scrollHeight;
+}
+
+async function sendText(text) {
+  if (!text.trim()) return;
+  setExpanded(true);
+  setStatus("Thinking on Sprite...", "working");
+  try {
+    const res = await api("/api/chat/message", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ threadId, message: text, personaId: currentPersona }),
+    });
+    threadId = res.thread.id;
+    currentPersona = res.thread.personaId || currentPersona;
+    appendTurn(text, res.reply);
+    setStatus("Ready · Zero-Secret Sprite", "idle");
+  } catch (err) {
+    setStatus(`Error: ${err.message}`, "idle");
+  }
+}
+window.sendText = sendText;
+
+function drawWave() {
+  if (!analyser || !recording) return;
+  const canvas = document.getElementById("wave");
+  const ctx = canvas.getContext("2d");
+  const data = new Uint8Array(analyser.frequencyBinCount);
+  analyser.getByteFrequencyData(data);
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  const bars = 24;
+  const step = Math.floor(data.length / bars);
+  for (let i = 0; i < bars; i++) {
+    const v = data[i * step] / 255;
+    const h = Math.max(3, v * canvas.height);
+    ctx.fillStyle = "#fb7185";
+    ctx.fillRect(i * 7.5, (canvas.height - h) / 2, 4, h);
+  }
+  waveRaf = requestAnimationFrame(drawWave);
+}
+
+async function toggleRecording() {
+  if (recording) {
+    recording = false;
+    cancelAnimationFrame(waveRaf);
+    mediaRecorder?.stop();
+    return;
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const ac = new AudioContext();
+    const src = ac.createMediaStreamSource(stream);
+    analyser = ac.createAnalyser();
+    analyser.fftSize = 128;
+    src.connect(analyser);
+
+    audioChunks = [];
+    mediaRecorder = new MediaRecorder(stream);
+    mediaRecorder.ondataavailable = (e) => { if (e.data.size > 0) audioChunks.push(e.data); };
+    mediaRecorder.onstop = async () => {
+      stream.getTracks().forEach((t) => t.stop());
+      ac.close();
+      const blob = new Blob(audioChunks, { type: mediaRecorder.mimeType || "audio/webm" });
+      setStatus("Deepgram Nova-3 + Agent...", "working");
+      const form = new FormData();
+      form.append("audio", blob, "voice.webm");
+      form.append("personaId", currentPersona);
+      if (threadId) form.append("threadId", threadId);
+      try {
+        const res = await api("/api/voice", { method: "POST", body: form });
+        if (res.transcript) {
+          threadId = res.thread?.id || threadId;
+          setExpanded(true);
+          appendTurn(`🎙 "${res.transcript}"`, res.reply);
+          if (res.audioBase64) {
+            const audio = new Audio(`data:${res.audioMime};base64,${res.audioBase64}`);
+            audio.play().catch(() => {});
+          }
+          setStatus("Ready · Zero-Secret Sprite", "idle");
+        } else {
+          setStatus("Didn't catch speech — try again", "idle");
+        }
+      } catch (err) {
+        setStatus(`Voice error: ${err.message}`, "idle");
+      }
+    };
+    recording = true;
+    setStatus("Listening...", "listening");
+    mediaRecorder.start();
+    drawWave();
+  } catch (err) {
+    setStatus(`Mic error: ${err.message}`, "idle");
+  }
+}
+
+document.getElementById("btnMic").onclick = toggleRecording;
+document.getElementById("btnToggle").onclick = () => setExpanded(!drawerOpen);
+document.getElementById("btnCollapse").onclick = () => setExpanded(false);
+document.getElementById("btnOpenFull").onclick = () => window.open("/", "_blank");
+document.getElementById("personaSel").onchange = (e) => {
+  currentPersona = e.target.value;
+  updatePersonaBadge();
+};
+document.getElementById("btnTxtSend").onclick = () => {
+  const inp = document.getElementById("txtInput");
+  const val = inp.value;
+  inp.value = "";
+  sendText(val);
+};
+document.getElementById("txtInput").onkeydown = (e) => {
+  if (e.key === "Enter") document.getElementById("btnTxtSend").click();
+};
+
+// Global hotkey bridge from Electron desktop wrapper
+window.pillBridge?.onToggleVoice?.(() => toggleRecording());
+
+init();
+</script>
+</body>
+</html>

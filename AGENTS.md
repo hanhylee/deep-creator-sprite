@@ -51,6 +51,9 @@ Every Fly Sprite comes with `claude`, `codex`, and `gemini` preinstalled in `/op
 - To use an existing subscription at $0 extra API cost, have the user run `fly sprites console -s <sprite-name>` and sign into `claude`, `codex`, or `gemini`, then select that engine in the top-right dropdown of the Studio UI (or `POST /api/engines`).
 - Otherwise leave `openrouter` selected to run through the zero-secret OpenRouter Sprites Connector.
 
-## 4. Hand off to the user
+## 4. Hand off to the user (MCP + Floating Voice Pill)
 
-Run `fly sprites proxy 8080 -o <org> -s <sprite-name>` and give the user `http://localhost:8080`. Their first message in Chat builds their structured Cast Profile Card.
+Run `fly sprites proxy 8080 -o <org> -s <sprite-name>`, then offer both ways to work with it:
+- **MCP inside Claude Code / Codex / Antigravity / Cursor / T3 Code:** Point your MCP client at Streamable HTTP `http://127.0.0.1:8080/mcp` and load `skills/deep-creator-sprite/SKILL.md`.
+- **Floating Desktop Voice Pill (macOS / Windows / Linux):** `cd desktop && npm install && SPRITE_NAME=<sprite-name> npm start` (global hotkey `Cmd/Ctrl+Shift+Space`), or open `http://127.0.0.1:8080/pill` in a browser.
+- **Full Companion Studio Web UI:** `http://127.0.0.1:8080`.

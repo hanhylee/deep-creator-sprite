@@ -1,0 +1,13 @@
+{
+  "name": "deep-creator-pill",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Cross-platform (macOS, Windows, Linux) floating Skydive/MelonTOK-style voice pill for Deep Creator Sprite.",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron ."
+  },
+  "dependencies": {
+    "electron": "^35.0.0"
+  }
+}

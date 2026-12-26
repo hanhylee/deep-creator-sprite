@@ -1,8 +1,15 @@
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { getConnectorSummary } from "../connectors/gateway.ts";
-import { checkBufferConnector, getGitHubUser } from "../connectors/services.ts";
+import {
+  checkBufferConnector,
+  getGitHubUser,
+  synthesizeSpeechDeepgram,
+  transcribeWithDeepgram,
+} from "../connectors/services.ts";
 import { runProc } from "../media/assembler.ts";
+import { handleMcpRequest } from "../mcp/server.ts";
 import {
   CAST_ROOT,
   createPersonaProfile,
@@ -165,6 +172,97 @@ const server = Bun.serve({
         return new Response(Bun.file(path.join(PUBLIC_DIR, "index.html")), {
           headers: { "Content-Type": "text/html; charset=utf-8" },
         });
+      }
+
+      if (pathname === "/pill" || pathname === "/pill.html") {
+        return new Response(Bun.file(path.join(PUBLIC_DIR, "pill.html")), {
+          headers: { "Content-Type": "text/html; charset=utf-8" },
+        });
+      }
+
+      // Streamable HTTP MCP Server (Claude Code, Codex, Antigravity, Cursor, T3 Code)
+      if (pathname === "/mcp") {
+        return handleMcpRequest(req);
+      }
+
+      // Push-to-Talk Voice Pipeline (Floating Voice Pill -> Deepgram Nova-3 STT -> Agent -> Deepgram Aura-2 TTS)
+      if (pathname === "/api/voice" && req.method === "POST") {
+        const form = await req.formData();
+        const audio = form.get("audio");
+        const personaId = safeSegment(String(form.get("personaId") || "sample-creator"));
+        const threadIdRaw = form.get("threadId");
+        const threadId = threadIdRaw ? safeSegment(String(threadIdRaw)) : `thr_${Date.now().toString(36)}`;
+        const wantVoiceReply = String(form.get("tts") ?? "true") !== "false";
+
+        if (!(audio instanceof File)) {
+          return json({ error: "audio file field is required" }, 400);
+        }
+
+        const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "sprite_voice_"));
+        try {
+          const inPath = path.join(tmpDir, audio.name || "input.webm");
+          const wavPath = path.join(tmpDir, "input.wav");
+          await fs.writeFile(inPath, Buffer.from(await audio.arrayBuffer()));
+
+          // Normalize any browser/desktop recording format (webm/ogg/m4a/wav) to 16kHz mono WAV
+          const conv = await runProc("ffmpeg", [
+            "-y",
+            "-i",
+            inPath,
+            "-vn",
+            "-acodec",
+            "pcm_s16le",
+            "-ar",
+            "16000",
+            "-ac",
+            "1",
+            wavPath,
+          ]);
+          if (conv.code !== 0) {
+            return json({ error: `Audio transcode failed: ${conv.stderr.slice(-300)}` }, 400);
+          }
+
+          const asr = await transcribeWithDeepgram(wavPath, "audio/wav");
+          const transcript = asr.transcript.trim();
+          if (!transcript) {
+            return json({ ok: true, transcript: "", reply: null, note: "No speech detected" });
+          }
+
+          const turn = await runAgentTurn({
+            threadId,
+            userMessage: transcript,
+            activePersonaId: personaId,
+          });
+
+          let audioBase64: string | null = null;
+          if (wantVoiceReply && turn.reply.content) {
+            try {
+              const cast = await loadCastProfile(turn.thread.personaId).catch(() => null);
+              const voice = cast?.voiceProfile.deepgram_tts_voice || "aura-2-thalia-en";
+              const spokenText = turn.reply.content
+                .replace(/[`*_#>-]/g, " ")
+                .replace(/\s+/g, " ")
+                .trim()
+                .slice(0, 380);
+              const outWav = path.join(tmpDir, "reply.wav");
+              await synthesizeSpeechDeepgram(spokenText, outWav, voice);
+              audioBase64 = (await fs.readFile(outWav)).toString("base64");
+            } catch {
+              audioBase64 = null;
+            }
+          }
+
+          return json({
+            ok: true,
+            transcript,
+            thread: turn.thread,
+            reply: turn.reply,
+            audioMime: audioBase64 ? "audio/wav" : null,
+            audioBase64,
+          });
+        } finally {
+          await fs.rm(tmpDir, { recursive: true, force: true });
+        }
       }
 
       if (pathname === "/api/health" && req.method === "GET") {
