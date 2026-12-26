@@ -29,6 +29,7 @@ import {
   pickOutfitForWeather,
 } from "../pipeline/cast.ts";
 import { createSpriteCheckpoint } from "../pipeline/studio.ts";
+import { UsageCollector, type UsageSummary } from "../metering/usage.ts";
 import { assertSafePublicUrl } from "../security/urlGuard.ts";
 import {
   getTenantMediaDir,
@@ -160,6 +161,7 @@ async function generateGroundedEditorialScript(params: {
   talkingPoints: TalkingPoint[];
   targetWords: number;
   revisionNotes?: string;
+  usage?: UsageCollector;
 }): Promise<{
   coverKicker: string;
   coverTitle: string;
@@ -243,6 +245,7 @@ ${evidenceBlock}`;
     jsonMode: true,
     maxTokens: 1400,
     temperature: 0.45,
+    usage: params.usage,
   });
   let parsed = parseJsonObject<{
     coverKicker?: string;
@@ -273,6 +276,7 @@ If ANY fail, return { "pass": false, "issues": ["..."], "revisedBeats": [ /* exa
     jsonMode: true,
     maxTokens: 1300,
     temperature: 0.25,
+    usage: params.usage,
   });
 
   try {
@@ -335,6 +339,7 @@ async function runFinalFrameVisionQa(params: {
   truePeak: number | null;
   silenceCount: number;
   transcript: string;
+  usage?: UsageCollector;
 }): Promise<{ pass: boolean; verdict: string; summary: string }> {
   const hardFailures: string[] = [];
   if (params.durationSec < params.minDurationSec || params.durationSec > params.maxDurationSec) {
@@ -431,7 +436,16 @@ async function runFinalFrameVisionQa(params: {
     }
     const json = (await res.json()) as {
       choices?: Array<{ message?: { content?: string } }>;
+      usage?: { prompt_tokens?: number; completion_tokens?: number; cost?: number };
     };
+    if (params.usage && json.usage) {
+      params.usage.recordLlm({
+        model: process.env.CREATOR_LLM_MODEL || "openai/gpt-4.1-mini",
+        promptTokens: json.usage.prompt_tokens ?? 1200,
+        completionTokens: json.usage.completion_tokens ?? 120,
+        providerCostUsd: json.usage.cost,
+      });
+    }
     const parsed = parseJsonObject<{
       pass?: boolean;
       p0?: number;
@@ -536,6 +550,8 @@ export async function startDeliverableProduction(params: {
   });
 
   void (async () => {
+    const renderUsage = new UsageCollector(jobId);
+    const renderStartedMs = Date.now();
     try {
       if (params.simulateFailure) {
         throw new Error("Simulated render failure for recovery verification");
@@ -602,6 +618,7 @@ export async function startDeliverableProduction(params: {
           talkingPoints,
           targetWords,
           revisionNotes: effectiveRevisionNotes,
+          usage: renderUsage,
         });
 
         const wavPaths: string[] = [];
@@ -614,6 +631,10 @@ export async function startDeliverableProduction(params: {
             beat.spokenLine,
             wavPath,
             cast.voiceProfile.deepgram_tts_voice,
+          );
+          renderUsage.recordDeepgramTts(
+            cast.voiceProfile.deepgram_tts_voice,
+            beat.spokenLine.length,
           );
           rawWavSec += await probeDuration(wavPath);
           wavPaths.push(wavPath);
@@ -767,6 +788,8 @@ export async function startDeliverableProduction(params: {
         appendLog: "Assembling via Deepgram Nova-3 ASR, Chromium kinetic captions, & FFmpeg -14.5 LUFS master",
       });
       const finalAssemble = await assembleEpisode(epDir, plan, cast.displayName);
+      renderUsage.recordDeepgramStt(finalAssemble.durationSec * 2);
+      renderUsage.recordSpriteRender((Date.now() - renderStartedMs) / 1000);
 
       // STAGE 3: Mandatory Final-Frame Vision QA + Audio + Duration Gate
       store.updateRenderJob(jobId, {
@@ -783,12 +806,15 @@ export async function startDeliverableProduction(params: {
         truePeak: finalAssemble.audioCheck.true_peak_dbtp ?? null,
         silenceCount: finalAssemble.audioCheck.silence_windows.length,
         transcript: finalAssemble.transcript,
+        usage: renderUsage,
       });
 
       if (!qa.pass) {
         throw new Error(`Final-frame QA gate blocked delivery: ${qa.verdict} — ${qa.summary}`);
       }
 
+      renderUsage.recordPinecone("upsert");
+      const usageSummary = renderUsage.summary();
       store.updateRenderJob(jobId, {
         state: "ready",
         durationSec: finalAssemble.durationSec,
@@ -798,7 +824,8 @@ export async function startDeliverableProduction(params: {
         qaVerdict: qa.verdict,
         qaSummary: qa.summary,
         transcript: finalAssemble.transcript,
-        appendLog: `READY: ${finalAssemble.durationSec}s · ${finalAssemble.audioCheck.integrated_lufs} LUFS · ${finalAssemble.audioCheck.true_peak_dbtp} dBTP · silences=${finalAssemble.audioCheck.silence_windows.length} · QA=${qa.verdict}`,
+        usage: usageSummary,
+        appendLog: `READY: ${finalAssemble.durationSec}s · ${finalAssemble.audioCheck.integrated_lufs} LUFS · ${finalAssemble.audioCheck.true_peak_dbtp} dBTP · silences=${finalAssemble.audioCheck.silence_windows.length} · QA=${qa.verdict} · raw=$${usageSummary.rawTotalUsd.toFixed(4)}`,
       });
 
       store.transitionDeliverableStatus(existing.id, "in_review", {
@@ -839,9 +866,11 @@ export async function startDeliverableProduction(params: {
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      const usageSummary = renderUsage.summary();
       store.updateRenderJob(jobId, {
         state: "failed",
         error: msg,
+        usage: usageSummary.events.length > 0 ? usageSummary : undefined,
         appendLog: `FAILED: ${msg}`,
       });
       // Deterministic failure recovery: preserve customer's revisionNotes untouched, record failure in lastError
@@ -1010,6 +1039,7 @@ async function callOpenRouterWithTools(params: {
   jsonMode?: boolean;
   maxTokens?: number;
   temperature?: number;
+  usage?: UsageCollector;
 }) {
   const cli = process.env.SPRITE_BRAIN_CLI as "claude" | "codex" | "gemini" | undefined;
   if (cli && !params.tools && ["claude", "codex", "gemini"].includes(cli)) {
@@ -1080,7 +1110,7 @@ async function callOpenRouterWithTools(params: {
   if (!res.ok) {
     throw new Error(`LLM gateway error (${res.status}): ${await res.text()}`);
   }
-  return (await res.json()) as {
+  const data = (await res.json()) as {
     choices?: Array<{
       message?: {
         role?: string;
@@ -1092,7 +1122,17 @@ async function callOpenRouterWithTools(params: {
         }>;
       };
     }>;
+    usage?: { prompt_tokens?: number; completion_tokens?: number; cost?: number };
   };
+  if (params.usage) {
+    params.usage.recordLlm({
+      model,
+      promptTokens: data.usage?.prompt_tokens ?? 800,
+      completionTokens: data.usage?.completion_tokens ?? 180,
+      providerCostUsd: data.usage?.cost,
+    });
+  }
+  return data;
 }
 
 export async function callChloeLlm(params: {
@@ -1101,6 +1141,7 @@ export async function callChloeLlm(params: {
   jsonMode?: boolean;
   maxTokens?: number;
   temperature?: number;
+  usage?: UsageCollector;
 }): Promise<string> {
   const res = await callOpenRouterWithTools({
     messages: [
@@ -1110,6 +1151,7 @@ export async function callChloeLlm(params: {
     jsonMode: params.jsonMode,
     maxTokens: params.maxTokens,
     temperature: params.temperature,
+    usage: params.usage,
   });
   return (res.choices?.[0]?.message?.content || "").trim();
 }
@@ -1122,6 +1164,7 @@ async function distillAndSyncCustomerMemory(params: {
   assistantReply: string;
   blockedUrls: Array<{ url: string; reason: string }>;
   skipPointExtraction?: boolean;
+  usage?: UsageCollector;
 }): Promise<TalkingPoint[]> {
   try {
     const existingPoints = params.store.listTalkingPoints(30, false);
@@ -1142,6 +1185,7 @@ async function distillAndSyncCustomerMemory(params: {
       jsonMode: true,
       maxTokens: 450,
       temperature: 0.2,
+      usage: params.usage,
     });
     const raw = (res.choices?.[0]?.message?.content || "").trim();
     const s = raw.indexOf("{");
@@ -1202,6 +1246,7 @@ async function distillAndSyncCustomerMemory(params: {
       summary: `Client: ${params.userMessage.slice(0, 260)} | Chloe: ${params.assistantReply.slice(0, 260)}`,
     });
     if (syncRes.syncedToPinecone) {
+      params.usage?.recordPinecone("upsert");
       params.store.logInteraction(
         params.threadId,
         "pinecone_memory_sync",
@@ -1233,6 +1278,7 @@ export async function runContractorTurn(params: {
   quotes: ContractorQuote[];
   deliverables: TenantDeliverable[];
   blockedUrls: Array<{ url: string; reason: string }>;
+  usage: UsageSummary;
 }> {
   const store = openCustomerStore(params.auth);
   const thread = store.getThread(params.threadId);
@@ -1245,6 +1291,7 @@ export async function runContractorTurn(params: {
     role: "user",
     content: params.userMessage,
   });
+  const turnUsage = new UsageCollector(`turn:${userMsg.id}`);
   store.logInteraction(
     params.threadId,
     "message_received",
@@ -1297,6 +1344,9 @@ export async function runContractorTurn(params: {
       : Promise.resolve(null),
     queryEpisodeMemory(store.pineconeNamespace, params.userMessage, 5),
   ]);
+  if (pineconeRecall.source === "pinecone") {
+    turnUsage.recordPinecone("query");
+  }
   const todayOutfit = pickOutfitForWeather(cast, weather);
 
   const blockedPolicyNotice =
@@ -1364,6 +1414,7 @@ ${pineconeRecall.matches.length ? pineconeRecall.matches.map((m) => `- [${m.date
       messages: convMessages,
       tools: CONTRACTOR_TOOLS,
       maxTokens: 1600,
+      usage: turnUsage,
     });
     const msg = payload.choices?.[0]?.message;
     if (!msg) break;
@@ -1395,8 +1446,10 @@ ${pineconeRecall.matches.length ? pineconeRecall.matches.map((m) => `- [${m.date
           if (rawScrapeUrl) {
             const safe = await assertSafePublicUrl(rawScrapeUrl);
             scraped = await scrapeContextUrl(safe.toString()).catch(() => null);
+            if (scraped) turnUsage.recordContextScrape(safe.toString());
           }
           const hits = await searchContext(q, 4).catch(() => []);
+          turnUsage.recordContextSearch(q);
           store.logInteraction(
             params.threadId,
             "context_research",
@@ -1611,6 +1664,7 @@ ${pineconeRecall.matches.length ? pineconeRecall.matches.map((m) => `- [${m.date
     assistantReply: reply.content,
     blockedUrls,
     skipPointExtraction: savedExplicitlyThisTurn,
+    usage: turnUsage,
   });
 
   return {
@@ -1620,5 +1674,6 @@ ${pineconeRecall.matches.length ? pineconeRecall.matches.map((m) => `- [${m.date
     quotes: store.listQuotes(),
     deliverables: store.listDeliverables(),
     blockedUrls,
+    usage: turnUsage.summary(),
   };
 }

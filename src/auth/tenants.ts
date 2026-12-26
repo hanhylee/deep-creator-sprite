@@ -403,11 +403,74 @@ export function parseCookie(req: Request, name: string): string | null {
 }
 
 /**
+ * Signed Proxy Authentication (for commercial billing gateways like Cloudflare Workers + D1).
+ * ONLY active when `process.env.SPRITE_GATEWAY_SECRET` is configured.
+ * Header format: `X-Chloe-Proxy-Auth: <base64url(json)>.<base64url(hmac-sha256)>`
+ * Payload: `{ customerId, email, brandName, ts }` (60s replay window).
+ */
+export function signProxyAuthHeader(
+  payload: { customerId: string; email: string; brandName: string; ts?: number },
+  secret: string,
+): string {
+  const body = {
+    customerId: payload.customerId,
+    email: payload.email,
+    brandName: payload.brandName,
+    ts: payload.ts ?? Math.floor(Date.now() / 1000),
+  };
+  const encoded = Buffer.from(JSON.stringify(body), "utf-8").toString("base64url");
+  const sig = crypto
+    .createHmac("sha256", secret)
+    .update(encoded)
+    .digest("base64url");
+  return `${encoded}.${sig}`;
+}
+
+export function verifyProxyAuthHeader(
+  header: string | null,
+  secret = process.env.SPRITE_GATEWAY_SECRET?.trim() || "",
+): AuthContext | null {
+  if (!secret || !header || !header.includes(".")) return null;
+  const [encoded, sig] = header.split(".");
+  if (!encoded || !sig) return null;
+  const expected = crypto
+    .createHmac("sha256", secret)
+    .update(encoded)
+    .digest("base64url");
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  try {
+    const parsed = JSON.parse(
+      Buffer.from(encoded, "base64url").toString("utf-8"),
+    ) as { customerId?: string; email?: string; brandName?: string; ts?: number };
+    const now = Math.floor(Date.now() / 1000);
+    if (!parsed.ts || Math.abs(now - parsed.ts) > 60) return null;
+    if (!parsed.customerId || !/^cust_[a-z0-9-]+_[a-f0-9]{8}$/.test(parsed.customerId)) {
+      return null;
+    }
+    return {
+      role: "customer",
+      customerId: parsed.customerId,
+      email: parsed.email || "",
+      brandName: parsed.brandName || "Partner Brand",
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Deterministic Authentication Extractor:
- * Resolves verified customer identity ONLY from a cryptographically signed Bearer token
- * or HttpOnly cookie. NEVER trusts X-Customer-Id, query params, or JSON body fields.
+ * Resolves verified customer identity ONLY from:
+ * 1. HMAC-signed `X-Chloe-Proxy-Auth` (when `SPRITE_GATEWAY_SECRET` is configured), OR
+ * 2. Cryptographically signed Bearer token / HttpOnly cookie.
+ * NEVER trusts unsigned X-Customer-Id, query params, or JSON body fields.
  */
 export async function authenticateRequest(req: Request): Promise<AuthContext | null> {
+  const proxyVerified = verifyProxyAuthHeader(req.headers.get("x-chloe-proxy-auth"));
+  if (proxyVerified) return proxyVerified;
+
   const authHeader = req.headers.get("authorization") || "";
   if (authHeader.toLowerCase().startsWith("bearer ")) {
     const tok = authHeader.slice(7).trim();

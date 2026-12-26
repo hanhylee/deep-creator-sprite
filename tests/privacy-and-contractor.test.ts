@@ -528,4 +528,46 @@ describe("Deterministic Multi-Tenant Privacy, Contractor Lifecycle & Recovery", 
     expect(isBlockedHostname("foo.flycast")).toBe(true);
     expect(isBlockedHostname("fly.io")).toBe(false);
   });
+
+  test("meters exact raw microdollars and verifies HMAC-signed X-Chloe-Proxy-Auth", async () => {
+    const { UsageCollector, priceLlmMicros } = await import("../src/metering/usage.ts");
+    const { signProxyAuthHeader, verifyProxyAuthHeader } = await import("../src/auth/tenants.ts");
+
+    expect(priceLlmMicros({ promptTokens: 1000, completionTokens: 500 })).toBe(1200);
+    expect(priceLlmMicros({ promptTokens: 10, completionTokens: 10, providerCostUsd: 0.0025 })).toBe(2500);
+
+    const col = new UsageCollector("turn:test");
+    col.recordLlm({ model: "openai/gpt-4.1-mini", promptTokens: 1000, completionTokens: 500 });
+    col.recordContextSearch("Fly.io Sprites");
+    col.recordDeepgramTts("aura-2-thalia-en", 100);
+    col.recordDeepgramStt(45);
+    col.recordPinecone("query");
+    col.recordSpriteRender(10);
+    const sum = col.summary();
+    expect(sum.events.length).toBe(6);
+    expect(sum.rawTotalMicros).toBe(1200 + 5000 + 3000 + 3240 + 200 + 5000);
+
+    const secret = "test-gateway-secret-32-bytes-min";
+    const validHdr = signProxyAuthHeader(
+      { customerId: "cust_acme_1234abcd", email: "a@acme.test", brandName: "Acme" },
+      secret,
+    );
+    const parsed = verifyProxyAuthHeader(validHdr, secret);
+    expect(parsed?.customerId).toBe("cust_acme_1234abcd");
+    expect(parsed?.email).toBe("a@acme.test");
+
+    // Wrong secret, tampered payload, or expired (>60s) must fail closed
+    expect(verifyProxyAuthHeader(validHdr, "wrong-secret")).toBeNull();
+    expect(verifyProxyAuthHeader(validHdr + "x", secret)).toBeNull();
+    const expiredHdr = signProxyAuthHeader(
+      {
+        customerId: "cust_acme_1234abcd",
+        email: "a@acme.test",
+        brandName: "Acme",
+        ts: Math.floor(Date.now() / 1000) - 120,
+      },
+      secret,
+    );
+    expect(verifyProxyAuthHeader(expiredHdr, secret)).toBeNull();
+  });
 });

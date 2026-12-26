@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { Database } from "bun:sqlite";
 import type { AuthContext } from "../auth/tenants.ts";
+import type { UsageSummary } from "../metering/usage.ts";
 
 /**
  * Durable-Object-Style Per-Tenant Isolated SQLite Storage.
@@ -187,6 +188,7 @@ export interface PersistedRenderJob {
   qaVerdict?: string;
   qaSummary?: string;
   transcript?: string;
+  usage?: UsageSummary;
   error?: string;
   startedAt: string;
   updatedAt: string;
@@ -466,6 +468,7 @@ export class CustomerStore {
           qa_verdict TEXT,
           qa_summary TEXT,
           transcript TEXT,
+          usage_json TEXT,
           error TEXT,
           started_at TEXT NOT NULL,
           updated_at TEXT NOT NULL
@@ -496,6 +499,7 @@ export class CustomerStore {
       ensureColumn(db, "deliverables", "qa_verdict", "TEXT");
       ensureColumn(db, "deliverables", "qa_summary", "TEXT");
       ensureColumn(db, "deliverables", "last_error", "TEXT NOT NULL DEFAULT ''");
+      ensureColumn(db, "render_jobs", "usage_json", "TEXT");
 
       openDbs.set(this.dbPath, db);
       // Crash-recovery on first open in this process: mark any orphaned in-flight jobs failed & unlock deliverable
@@ -1211,6 +1215,7 @@ export class CustomerStore {
       qaVerdict?: string;
       qaSummary?: string;
       transcript?: string;
+      usage?: UsageSummary;
       error?: string;
     },
   ): PersistedRenderJob {
@@ -1224,7 +1229,7 @@ export class CustomerStore {
     this.db
       .query(
         `UPDATE render_jobs
-         SET state=?, logs_json=?, checkpoint_id=?, duration_sec=?, lufs=?, true_peak=?, silence_count=?, qa_verdict=?, qa_summary=?, transcript=?, error=?, updated_at=?
+         SET state=?, logs_json=?, checkpoint_id=?, duration_sec=?, lufs=?, true_peak=?, silence_count=?, qa_verdict=?, qa_summary=?, transcript=?, usage_json=?, error=?, updated_at=?
          WHERE id=?`,
       )
       .run(
@@ -1238,6 +1243,7 @@ export class CustomerStore {
         patch.qaVerdict ?? cur.qaVerdict ?? null,
         patch.qaSummary ?? cur.qaSummary ?? null,
         patch.transcript ?? cur.transcript ?? null,
+        patch.usage ? JSON.stringify(patch.usage) : cur.usage ? JSON.stringify(cur.usage) : null,
         patch.error ?? cur.error ?? null,
         now,
         id,
@@ -1278,6 +1284,7 @@ export class CustomerStore {
       qaVerdict: r.qa_verdict ? String(r.qa_verdict) : undefined,
       qaSummary: r.qa_summary ? String(r.qa_summary) : undefined,
       transcript: r.transcript ? String(r.transcript) : undefined,
+      usage: r.usage_json ? (JSON.parse(String(r.usage_json)) as UsageSummary) : undefined,
       error: r.error ? String(r.error) : undefined,
       startedAt: String(r.started_at),
       updatedAt: String(r.updated_at),
