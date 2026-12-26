@@ -399,7 +399,7 @@ async function runFinalFrameVisionQa(params: {
             {
               role: "system",
               content:
-                'You are a strict broadcast Video QA Inspector. Image 1 is a 3x2 contact sheet of 6 vertical 9:16 video frames (thin dark borders separate the 6 tiles; a dark kinetic caption pill near the bottom and dark code blocks on light webpages are normal). Image 2 is the 9:16 editorial cover. FAIL immediately if ANY tile is an entire solid-black/empty frame, OR shows internal production storyboard cards, "Wardrobe Lock" labels, "BEAT 1/5" debug pills, clipped captions, or unreadable text. Verify real creator portrait photography AND real webpage proof frames are visible across the 6 tiles. Return JSON: { "pass": true|false, "p0": 0, "p1": 0, "p2": 0, "summary": "concise verdict" }.',
+                'You are a strict broadcast Video QA Inspector. Image 1 is a 3x2 contact sheet of 6 vertical 9:16 video frames (thin dark borders separate the 6 tiles; a dark kinetic caption pill near the bottom and dark code blocks on light webpages are normal). Image 2 is the 9:16 editorial cover. FAIL immediately if ANY tile is an entire solid-black/empty frame, OR shows internal production storyboard cards, "Wardrobe Lock" labels, "BEAT 1/5" debug pills, clipped captions, or unreadable text. Verify real creator portrait photography AND real webpage proof frames are visible across the 6 tiles. Return JSON where p0, p1, p2 are integer defect counts (MUST be 0 when pass is true): { "pass": true|false, "p0": 0, "p1": 0, "p2": 0, "summary": "concise verdict" }.',
             },
             {
               role: "user",
