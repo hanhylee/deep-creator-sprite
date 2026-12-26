@@ -1,19 +1,14 @@
 #!/usr/bin/env bun
 import { getConnectorSummary } from "./connectors/gateway.ts";
-import { getGitHubUser } from "./connectors/services.ts";
+import { getGitHubUser, queryEpisodeMemory, searchExa } from "./connectors/services.ts";
 import {
-  createPersonaProfile,
+  fetchCityWeather,
   listPersonas,
   loadCastProfile,
+  pickOutfitForWeather,
   regenerateProfileCard,
 } from "./pipeline/cast.ts";
-import {
-  generateEpisodePitch,
-  getJob,
-  respondAsPersona,
-  startAssembleUploadedJob,
-  startDemoProductionJob,
-} from "./pipeline/studio.ts";
+import { getJob, startRenderEpisodeJob } from "./pipeline/studio.ts";
 
 const [cmd, ...rest] = process.argv.slice(2);
 
@@ -33,14 +28,20 @@ async function waitForJob(jobId: string) {
       lastLogCount++;
     }
     if (job.state === "ready") {
-      console.log("\nDONE:", JSON.stringify({
-        slug: job.episodeSlug,
-        durationSec: job.assemble?.durationSec,
-        lufs: job.assemble?.audioCheck.integrated_lufs,
-        truePeak: job.assemble?.audioCheck.true_peak_dbtp,
-        qa: job.qa,
-        integrations: job.integrations,
-      }, null, 2));
+      console.log(
+        "\nDONE:",
+        JSON.stringify(
+          {
+            slug: job.episodeSlug,
+            durationSec: job.assemble?.durationSec,
+            lufs: job.assemble?.audioCheck.integrated_lufs,
+            truePeak: job.assemble?.audioCheck.true_peak_dbtp,
+            silences: job.assemble?.audioCheck.silence_windows.length,
+          },
+          null,
+          2,
+        ),
+      );
       return;
     }
     if (job.state === "failed") {
@@ -56,106 +57,90 @@ switch (cmd) {
     const connectors = await getConnectorSummary();
     const gh = await getGitHubUser().catch(() => null);
     const personas = await listPersonas();
-    console.log(JSON.stringify({ zeroSecretsOnSprite: true, githubUser: gh?.login ?? null, personas, connectors }, null, 2));
-    break;
-  }
-  case "create-cast": {
-    const brief = getFlag("brief");
-    if (!brief) {
-      console.error('Usage: bun run cli create-cast --brief "..." [--name "..."] [--city "..."] [--niche "..."]');
-      process.exit(1);
-    }
-    const out = await createPersonaProfile({
-      brief,
-      name: getFlag("name"),
-      city: getFlag("city"),
-      niche: getFlag("niche"),
-      age: getFlag("age") ? Number(getFlag("age")) : undefined,
-      voiceGender: getFlag("voice") === "male" ? "male" : "female",
-    });
-    console.log(JSON.stringify({
-      id: out.profile.id,
-      displayName: out.profile.displayName,
-      city: out.profile.bible?.city,
-      wardrobeCount: out.profile.bible?.wardrobe.length,
-      belongingsCount: out.profile.bible?.belongings.length,
-      profileCard: out.profile.profileCardPath,
-      checkpointId: out.checkpointId,
-      pineconeSync: out.pineconeSync,
-    }, null, 2));
-    break;
-  }
-  case "render-card": {
-    const id = getFlag("persona", "sample-creator")!;
-    const out = await regenerateProfileCard(id);
-    console.log("PROFILE CARD READY:", out);
+    console.log(
+      JSON.stringify(
+        {
+          zeroSecretsOnSprite: true,
+          zeroLlmApiSpendOnSprite: true,
+          githubUser: gh?.login ?? null,
+          personas,
+          connectors,
+        },
+        null,
+        2,
+      ),
+    );
     break;
   }
   case "cast": {
     const id = getFlag("persona", "sample-creator")!;
-    console.log(JSON.stringify(await loadCastProfile(id), null, 2));
+    const cast = await loadCastProfile(id);
+    const weather = cast.bible
+      ? await fetchCityWeather(
+          cast.bible.city,
+          cast.bible.latitude,
+          cast.bible.longitude,
+        ).catch(() => null)
+      : null;
+    console.log(
+      JSON.stringify(
+        {
+          ...cast,
+          weather,
+          recommendedOutfitToday: pickOutfitForWeather(cast, weather),
+        },
+        null,
+        2,
+      ),
+    );
     break;
   }
-  case "reply": {
+  case "render-card": {
+    const id = getFlag("persona", "sample-creator")!;
+    console.log("PROFILE CARD READY:", await regenerateProfileCard(id));
+    break;
+  }
+  case "research": {
     const personaId = getFlag("persona", "sample-creator")!;
-    const message = getFlag("message");
-    const channel = (getFlag("channel", "chat") as
-      | "chat"
-      | "tiktok-comment"
-      | "instagram-comment"
-      | "youtube-comment"
-      | "x-reply");
-    if (!message) {
-      console.error('Usage: bun run cli reply --persona <id> --message "..." [--channel chat|tiktok-comment|x-reply]');
+    const query = getFlag("query");
+    if (!query) {
+      console.error('Usage: bun run cli research --persona <id> --query "..."');
       process.exit(1);
     }
-    console.log(JSON.stringify(await respondAsPersona({ personaId, message, channel }), null, 2));
+    const [exa, memory] = await Promise.all([
+      searchExa(query, 5),
+      queryEpisodeMemory(personaId, query, 5),
+    ]);
+    console.log(JSON.stringify({ exa, memory }, null, 2));
     break;
   }
-  case "pitch": {
-    const personaId = getFlag("persona", "sample-creator")!;
-    const topicHint = getFlag("topic");
-    const script = await generateEpisodePitch({ personaId, topicHint });
-    console.log(JSON.stringify(script, null, 2));
-    break;
-  }
-  case "produce-demo": {
-    const personaId = getFlag("persona", "sample-creator")!;
-    const topicHint = getFlag("topic");
-    const githubRepo = getFlag("repo");
-    const job = startDemoProductionJob({ personaId, topicHint, githubRepo });
-    await waitForJob(job.id);
-    break;
-  }
-  case "assemble": {
+  case "render": {
     const personaId = getFlag("persona", "sample-creator")!;
     const episodeSlug = getFlag("slug");
+    const mode =
+      getFlag("mode", "scratch-tts") === "uploaded-clips"
+        ? "uploaded-clips"
+        : "scratch-tts";
     if (!episodeSlug) {
-      console.error("Usage: bun run cli assemble --persona <id> --slug <episode-slug>");
+      console.error(
+        "Usage: bun run cli render --persona <id> --slug <slug> [--mode scratch-tts|uploaded-clips]",
+      );
       process.exit(1);
     }
-    const job = startAssembleUploadedJob({ personaId, episodeSlug });
+    const job = startRenderEpisodeJob({ personaId, episodeSlug, mode });
     await waitForJob(job.id);
     break;
   }
   default: {
-    console.log(`deep-creator-sprite CLI
+    console.log(`deep-creator-sprite CLI (Zero-LLM Media & Connector Engine)
 
-Step 1 — Cast Profile:
-  create-cast --brief "..." [--name "..."] [--city "..."] [--niche "..."]
-  render-card --persona <id>
-  cast --persona <id>
-
-Step 2 — In-Character Agent Responses:
-  reply --persona <id> --message "..." [--channel chat|tiktok-comment|x-reply]
-
-Step 3 — Episode Production:
-  pitch --persona <id> [--topic "..."]
-  produce-demo --persona <id> [--topic "..."] [--repo owner/repo]
-  assemble --persona <id> --slug <slug>
-
-Diagnostics:
-  status
+Commands:
+  status                                          Inspect zero-secret Sprites Connectors & personas
+  cast --persona <id>                             Read Cast Bible + live Open-Meteo weather & outfit
+  render-card --persona <id>                      Re-render visual 1400x920 profile-card.png
+  research --persona <id> --query "..."           Run Exa live search + Pinecone continuity check
+  render --persona <id> --slug <slug> [--mode scratch-tts|uploaded-clips]
+                                                  Assemble via Deepgram Nova-3 + Chromium + FFmpeg -14.5 LUFS
 `);
   }
 }

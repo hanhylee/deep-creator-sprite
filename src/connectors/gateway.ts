@@ -142,7 +142,6 @@ export async function getConnectorSummary(): Promise<{
       })),
       restricted: list.restricted,
       optionalTargets: [
-        "openrouter",
         "exa",
         "deepgram",
         "pinecone",
@@ -159,7 +158,6 @@ export async function getConnectorSummary(): Promise<{
       connected: [],
       restricted: [],
       optionalTargets: [
-        "openrouter",
         "exa",
         "deepgram",
         "pinecone",

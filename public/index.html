@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Deep Creator Sprite</title>
+<title>Deep Creator Sprite — Companion Studio</title>
 <style>
   :root {
     --bg: #0b0e14;
@@ -15,133 +15,71 @@
     --accent: #ffe14d;
     --ok: #34d399;
     --blue: #38bdf8;
-    --err: #fb7185;
     --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  body { background: var(--bg); color: var(--text); font-family: var(--sans); height: 100vh; overflow: hidden; display: flex; flex-direction: column; }
-
+  body { background: var(--bg); color: var(--text); font-family: var(--sans); min-height: 100vh; }
   header {
-    height: 54px; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between;
-    gap: 12px; padding: 0 18px; border-bottom: 1px solid var(--border); background: var(--panel);
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 12px; padding: 12px 22px; border-bottom: 1px solid var(--border); background: var(--panel);
+    position: sticky; top: 0; z-index: 10;
   }
-  .brand { display: flex; align-items: center; gap: 9px; }
+  .brand { display: flex; align-items: center; gap: 10px; }
   .dot { width: 9px; height: 9px; border-radius: 999px; background: var(--ok); box-shadow: 0 0 10px var(--ok); }
   .brand h1 { font-size: 15px; font-weight: 700; letter-spacing: -0.02em; }
-  .hdr-right { display: flex; align-items: center; gap: 8px; }
-  select, input[type="text"], textarea {
-    background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
-    border-radius: 9px; padding: 7px 10px; font-size: 13px; font-family: inherit; outline: none;
+  .pill {
+    font-size: 11px; font-family: var(--mono); padding: 4px 9px; border-radius: 999px;
+    border: 1px solid var(--border); background: var(--panel-2); color: var(--muted);
+    display: inline-flex; align-items: center; gap: 6px;
   }
-  select:focus, input:focus, textarea:focus { border-color: var(--blue); }
+  .pill.on { color: var(--ok); border-color: rgba(52, 211, 153, 0.35); background: rgba(52, 211, 153, 0.08); }
+  .pill.gold { color: var(--accent); border-color: rgba(255, 225, 77, 0.35); background: rgba(255, 225, 77, 0.09); }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  select {
+    background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
+    border-radius: 9px; padding: 7px 11px; font-size: 13px;
+  }
   .btn {
     border: 1px solid var(--border); background: var(--panel-2); color: var(--text);
-    padding: 7px 12px; border-radius: 9px; font-size: 12.5px; font-weight: 600; cursor: pointer; white-space: nowrap;
+    padding: 7px 12px; border-radius: 9px; font-size: 12.5px; font-weight: 600; cursor: pointer;
   }
   .btn:hover { border-color: var(--blue); }
   .btn.primary { background: var(--accent); color: #0b0e14; border-color: var(--accent); font-weight: 700; }
-  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
 
-  .shell { flex: 1; min-height: 0; display: grid; grid-template-columns: 248px 1fr; }
-  @media (max-width: 840px) { .shell { grid-template-columns: 1fr; } aside { display: none; } }
-
-  aside {
-    border-right: 1px solid var(--border); background: var(--panel);
-    padding: 12px; display: flex; flex-direction: column; gap: 14px; overflow: auto;
-  }
-  .nav { display: flex; flex-direction: column; gap: 4px; }
-  .nav-btn {
-    display: flex; align-items: center; justify-content: space-between;
-    width: 100%; text-align: left; padding: 8px 11px; border-radius: 9px;
-    background: transparent; border: 1px solid transparent; color: var(--muted);
-    font-size: 13px; font-weight: 600; cursor: pointer;
-  }
-  .nav-btn:hover { background: var(--panel-2); color: var(--text); }
-  .nav-btn.active { background: rgba(255, 225, 77, 0.1); border-color: rgba(255, 225, 77, 0.3); color: var(--accent); }
-  .sec-lbl { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); padding: 0 4px; margin-bottom: 4px; }
-  .thread-list { display: flex; flex-direction: column; gap: 4px; flex: 1; overflow: auto; }
-  .thr-btn {
-    text-align: left; width: 100%; padding: 7px 9px; border-radius: 8px;
-    background: transparent; border: 1px solid transparent; color: var(--muted);
-    font-size: 12px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  }
-  .thr-btn:hover, .thr-btn.active { background: var(--panel-2); color: var(--text); border-color: var(--border); }
-
-  .workspace { position: relative; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
-  .view { display: none; flex: 1; min-height: 0; overflow: auto; }
-  .view.active { display: flex; flex-direction: column; }
-
-  /* CHAT VIEW */
-  .chat-scroll {
-    flex: 1; overflow: auto; padding: 22px 24px 16px;
-    display: flex; flex-direction: column; gap: 16px; max-width: 960px; width: 100%; margin: 0 auto;
-  }
-  .empty-hero {
-    margin: auto 0; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 16px; padding: 24px;
-  }
-  .empty-hero h2 { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; }
-  .chips { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; max-width: 720px; }
-  .chip {
-    padding: 9px 14px; border-radius: 999px; background: var(--panel); border: 1px solid var(--border);
-    color: var(--text); font-size: 13px; cursor: pointer;
-  }
-  .chip:hover { border-color: var(--accent); color: var(--accent); }
-
-  .bubble-row { display: flex; flex-direction: column; gap: 8px; }
-  .bubble-row.user { align-items: flex-end; }
-  .bubble-row.assistant { align-items: flex-start; }
-  .bubble {
-    max-width: 82%; padding: 11px 15px; border-radius: 14px; font-size: 14px; line-height: 1.5; white-space: pre-wrap;
-  }
-  .bubble-row.user .bubble { background: #1e293b; border: 1px solid #334155; }
-  .bubble-row.assistant .bubble { background: var(--panel); border: 1px solid var(--border); }
-  .traces { display: flex; flex-wrap: wrap; gap: 6px; }
-  .trace-pill {
-    font-size: 11px; font-family: var(--mono); color: var(--ok);
-    background: rgba(52, 211, 153, 0.08); border: 1px solid rgba(52, 211, 153, 0.25);
-    padding: 3px 8px; border-radius: 999px;
-  }
-
-  .inline-card {
-    width: 100%; max-width: 820px; background: var(--panel); border: 1px solid var(--border);
-    border-radius: 14px; padding: 14px; display: flex; flex-direction: column; gap: 10px;
-  }
-  .inline-card img.card-img { width: 100%; border-radius: 10px; border: 1px solid var(--border); display: block; }
-  .pitch-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 10px; }
-  .pitch-box {
-    background: var(--bg); border: 1px solid var(--border); border-radius: 11px; padding: 12px;
-    display: flex; flex-direction: column; gap: 6px;
-  }
-  .pitch-box h4 { font-size: 13.5px; color: var(--accent); }
-  .pitch-box p { font-size: 12.5px; color: #cbd5e1; }
-  .job-theater { display: grid; grid-template-columns: 220px 1fr; gap: 14px; align-items: start; }
-  @media (max-width: 680px) { .job-theater { grid-template-columns: 1fr; } }
-  .phone-mini { width: 100%; aspect-ratio: 9 / 16; background: #000; border-radius: 16px; overflow: hidden; border: 1.5px solid var(--border); }
-  .phone-mini video, .phone-mini img { width: 100%; height: 100%; object-fit: cover; display: block; }
-  .logs-mini { font-family: var(--mono); font-size: 11.5px; color: var(--muted); background: var(--bg); padding: 9px; border-radius: 9px; max-height: 150px; overflow: auto; white-space: pre-wrap; }
-
-  .composer-wrap {
-    flex-shrink: 0; border-top: 1px solid var(--border); background: var(--panel); padding: 12px 20px;
-  }
-  .composer {
-    max-width: 960px; margin: 0 auto; display: flex; gap: 8px; align-items: center;
-  }
-  .composer input { flex: 1; padding: 11px 14px; font-size: 14px; }
-
-  /* SECONDARY VIEWS */
-  .page-pad { padding: 20px 26px; max-width: 1120px; width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+  main { max-width: 1220px; margin: 0 auto; padding: 20px 24px; display: flex; flex-direction: column; gap: 18px; }
   .card { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 16px; }
   .card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
-  .card-title { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
-  .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 10px; }
-  .w-card { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
+  .card-title { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.07em; color: var(--muted); }
+
+  .mcp-bar {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
+    background: linear-gradient(135deg, rgba(56, 189, 248, 0.08), rgba(255, 225, 77, 0.06));
+    border: 1px solid rgba(56, 189, 248, 0.3); border-radius: 14px; padding: 14px 18px;
+  }
+  .mcp-code {
+    font-family: var(--mono); font-size: 12.5px; background: var(--bg);
+    padding: 7px 12px; border-radius: 9px; border: 1px solid var(--border); color: var(--accent);
+  }
+
+  .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+  .w-card { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 11px 13px; }
   .w-card.today { border-color: var(--ok); background: rgba(52, 211, 153, 0.06); }
   table.inv { width: 100%; border-collapse: collapse; font-size: 12.5px; }
   table.inv th, table.inv td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }
   table.inv th { color: var(--muted); font-size: 11px; text-transform: uppercase; }
-  .pill { font-size: 11px; font-family: var(--mono); padding: 3px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); }
-  .pill.on { color: var(--ok); border-color: rgba(52, 211, 153, 0.35); background: rgba(52, 211, 153, 0.08); }
+
+  .theater { display: grid; grid-template-columns: 270px 1fr; gap: 18px; align-items: start; }
+  @media (max-width: 820px) { .theater { grid-template-columns: 1fr; } }
+  .phone { width: 100%; aspect-ratio: 9 / 16; background: #000; border-radius: 20px; overflow: hidden; border: 2px solid var(--border); }
+  .phone video, .phone img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .qa-img { width: 100%; border-radius: 10px; border: 1px solid var(--border); display: block; }
+  .logs { font-family: var(--mono); font-size: 12px; color: #cbd5e1; background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 11px; max-height: 220px; overflow: auto; white-space: pre-wrap; }
+  .tabs { display: flex; gap: 6px; margin-bottom: 12px; flex-wrap: wrap; }
+  .tab { padding: 7px 12px; border-radius: 8px; font-size: 12px; font-weight: 600; background: var(--panel-2); border: 1px solid var(--border); color: var(--muted); cursor: pointer; }
+  .tab.active { color: var(--text); border-color: var(--accent); }
+  .panel { display: none; }
+  .panel.active { display: block; }
 </style>
 </head>
 <body>
@@ -149,116 +87,85 @@
   <div class="brand">
     <span class="dot"></span>
     <h1>Deep Creator Sprite</h1>
+    <span class="pill gold">$0 LLM API · MCP-First</span>
   </div>
-  <div class="hdr-right">
-    <select id="engineSelect" title="Agent LLM Engine"></select>
+  <div class="row" id="connStrip"></div>
+  <div class="row">
+    <select id="personaSelect"></select>
     <button class="btn" id="btnCheckpoint">Checkpoint</button>
   </div>
 </header>
 
-<div class="shell">
-  <aside>
-    <button class="btn primary" id="btnNewChat">+ New Chat</button>
-    <div class="nav">
-      <button class="nav-btn active" data-view="chat">Chat</button>
-      <button class="nav-btn" data-view="cast">Cast Bible</button>
-      <button class="nav-btn" data-view="episodes">Episodes</button>
-      <button class="nav-btn" data-view="routines">Routines</button>
-      <button class="nav-btn" data-view="connectors">Connectors</button>
-    </div>
-
+<main>
+  <section class="mcp-bar">
     <div>
-      <div class="sec-lbl">Active Persona</div>
-      <select id="personaSelect" style="width:100%"></select>
+      <div style="font-size:13px;font-weight:700">Connect from Claude Code, Codex, Gemini CLI, Antigravity, Cursor, or T3 Code</div>
+      <div style="font-size:12px;color:var(--muted);margin-top:2px">Your own agent subscription runs all reasoning. This Sprite runs Playwright, FFmpeg, Cast Bible storage, and zero-secret Connectors.</div>
     </div>
-
-    <div style="flex:1;display:flex;flex-direction:column;min-height:0">
-      <div class="sec-lbl">Recent Chats</div>
-      <div class="thread-list" id="threadList"></div>
+    <div class="row">
+      <code class="mcp-code" id="mcpUrl"></code>
+      <button class="btn primary" id="btnCopyMcp">Copy MCP URL</button>
     </div>
-  </aside>
+  </section>
 
-  <div class="workspace">
-    <!-- CHAT HOME -->
-    <div class="view active" id="view-chat">
-      <div class="chat-scroll" id="chatScroll"></div>
-      <div class="composer-wrap">
-        <div class="composer">
-          <input type="text" id="chatInput" placeholder="Message your creator agent (create a profile, pitch today's ideas, produce an episode, reply to a comment)..." />
-          <button class="btn primary" id="btnSend">Send</button>
+  <section class="card">
+    <div class="card-head">
+      <span class="card-title" id="castHeading">Cast Profile Card</span>
+      <div class="row">
+        <span class="pill on" id="weatherBadge">Weather...</span>
+        <input type="file" id="avatarUpload" accept="image/*" style="display:none" />
+        <button class="btn" id="btnUploadAvatar">Upload Avatar</button>
+        <button class="btn" id="btnRenderCard">Re-Render Card</button>
+      </div>
+    </div>
+    <img id="profileCardImg" class="qa-img" alt="Cast Profile Card" />
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <span class="card-title">9:16 Episode Review Theater</span>
+      <div class="row">
+        <select id="episodeSelect"></select>
+        <input type="file" id="clipUpload" accept="video/*" multiple style="display:none" />
+        <button class="btn" id="btnUploadClips">Upload Google Flow Clips</button>
+        <button class="btn primary" id="btnReassemble">Assemble Uploaded Clips</button>
+      </div>
+    </div>
+    <div id="episodeEmpty" style="font-size:13px;color:var(--muted)">No episodes yet — ask your coding agent over MCP to script &amp; render one.</div>
+    <div class="theater" id="episodeTheater" style="display:none">
+      <div>
+        <div class="phone" id="playerBox"></div>
+        <div class="row" style="justify-content:center;margin-top:10px">
+          <button class="btn" id="btnShowVideo">Video</button>
+          <button class="btn" id="btnShowCover">9:16 Cover</button>
         </div>
       </div>
-    </div>
-
-    <!-- CAST BIBLE -->
-    <div class="view" id="view-cast">
-      <div class="page-pad">
-        <section class="card">
-          <div class="card-head">
-            <span class="card-title" id="castTitle">Cast Profile Card</span>
-            <div style="display:flex;gap:8px">
-              <input type="file" id="avatarUpload" accept="image/*" style="display:none" />
-              <button class="btn" id="btnUploadAvatar">Upload Avatar</button>
-              <button class="btn" id="btnRenderCard">Re-Render Card</button>
-            </div>
-          </div>
-          <img id="castCardImg" style="width:100%;border-radius:11px;border:1px solid var(--border)" alt="Profile Card" />
-        </section>
-        <section class="card">
-          <div class="card-head">
-            <span class="card-title">Weather-Matched Wardrobe</span>
-            <span id="weatherPill" class="pill on"></span>
-          </div>
-          <div class="grid-3" id="wardrobeGrid"></div>
-        </section>
-        <section class="card">
-          <div class="card-head"><span class="card-title">Personal Belongings &amp; Continuity Inventory</span></div>
-          <table class="inv"><thead><tr><th>Category</th><th>Locked Specification</th><th>Rule</th></tr></thead><tbody id="belongingsBody"></tbody></table>
-        </section>
+      <div>
+        <div class="tabs">
+          <button class="tab active" data-t="qa">QA Contact Sheet</button>
+          <button class="tab" data-t="script">Script &amp; Flow Prompts</button>
+          <button class="tab" data-t="captions">Social Captions</button>
+          <button class="tab" data-t="review">QA Review</button>
+        </div>
+        <div class="panel active" id="p-qa"><img id="qaBeatsImg" class="qa-img" alt="QA Beats" /></div>
+        <div class="panel" id="p-script"><div class="logs" id="scriptBox"></div></div>
+        <div class="panel" id="p-captions"><div class="logs" id="captionsBox"></div></div>
+        <div class="panel" id="p-review"><div class="logs" id="reviewBox"></div></div>
       </div>
     </div>
+  </section>
 
-    <!-- EPISODES -->
-    <div class="view" id="view-episodes">
-      <div class="page-pad">
-        <section class="card">
-          <div class="card-head"><span class="card-title">Rendered Episodes</span></div>
-          <div id="episodesGrid" class="grid-3"></div>
-        </section>
-      </div>
-    </div>
-
-    <!-- ROUTINES -->
-    <div class="view" id="view-routines">
-      <div class="page-pad">
-        <section class="card">
-          <div class="card-head">
-            <span class="card-title">Scheduled Sprite Routines</span>
-            <button class="btn primary" id="btnQuickRoutine">+ Daily Morning Pitches (8am PT)</button>
-          </div>
-          <div id="routinesList" style="display:flex;flex-direction:column;gap:8px"></div>
-        </section>
-      </div>
-    </div>
-
-    <!-- CONNECTORS -->
-    <div class="view" id="view-connectors">
-      <div class="page-pad">
-        <section class="card">
-          <div class="card-head"><span class="card-title">Zero-Secret Fly Sprites Connectors &amp; Engines</span></div>
-          <div id="connectorsBox" class="grid-3"></div>
-        </section>
-      </div>
-    </div>
-  </div>
-</div>
+  <section class="card">
+    <div class="card-head"><span class="card-title">Weather-Matched Wardrobe &amp; Personal Belongings</span></div>
+    <div class="grid-3" id="wardrobeGrid" style="margin-bottom:14px"></div>
+    <table class="inv"><thead><tr><th>Category</th><th>Locked Specification</th><th>Continuity Rule</th></tr></thead><tbody id="belongingsBody"></tbody></table>
+  </section>
+</main>
 
 <script>
 let personas = [];
-let currentPersona = "sample-creator";
-let threads = [];
-let currentThread = null;
-const jobPollers = new Map();
+let currentPersona = "sora-kim";
+let currentSlug = null;
 
 async function api(path, opts) {
   const res = await fetch(path, opts);
@@ -267,356 +174,96 @@ async function api(path, opts) {
   return data;
 }
 
-function esc(s) {
-  return String(s ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
-}
+document.getElementById("mcpUrl").textContent = `${location.origin}/mcp`;
+document.getElementById("btnCopyMcp").onclick = async () => {
+  await navigator.clipboard.writeText(`${location.origin}/mcp`);
+  const b = document.getElementById("btnCopyMcp");
+  b.textContent = "Copied!";
+  setTimeout(() => (b.textContent = "Copy MCP URL"), 1800);
+};
 
-function switchView(view) {
-  document.querySelectorAll(".nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.view === view));
-  document.querySelectorAll(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${view}`));
-  if (view === "cast") renderCastView();
-  if (view === "episodes") renderEpisodesView();
-  if (view === "routines") renderRoutinesView();
-  if (view === "connectors") renderConnectorsView();
-}
-
-async function loadBootstrap() {
-  const [health, castData, thrData] = await Promise.all([
-    api("/api/health"),
-    api("/api/cast"),
-    api("/api/chat/threads"),
-  ]);
-
-  const engSel = document.getElementById("engineSelect");
-  engSel.innerHTML = "";
-  for (const e of health.engines || []) {
-    const opt = document.createElement("option");
-    opt.value = e.id;
-    opt.textContent = `${e.label}${e.available ? "" : " (unavailable)"}`;
-    engSel.appendChild(opt);
-  }
-  engSel.value = health.activeEngine || "openrouter";
+async function loadAll() {
+  const [health, castData] = await Promise.all([api("/api/health"), api("/api/cast")]);
+  const strip = document.getElementById("connStrip");
+  strip.innerHTML = (health.connectors?.optionalTargets || [])
+    .map((c) => `<span class="pill ${c.connected ? "on" : ""}">${c.provider === "custom_api" ? "buffer" : c.provider}</span>`)
+    .join("");
 
   personas = castData.personas || [];
-  const pSel = document.getElementById("personaSelect");
-  pSel.innerHTML = "";
-  for (const p of personas) {
-    const opt = document.createElement("option");
-    opt.value = p.id;
-    opt.textContent = `${p.displayName} (${p.id})`;
-    pSel.appendChild(opt);
-  }
+  const sel = document.getElementById("personaSelect");
+  sel.innerHTML = personas.map((p) => `<option value="${p.id}">${p.displayName} (${p.id})</option>`).join("");
   if (personas.length && !personas.some((p) => p.id === currentPersona)) {
     currentPersona = personas[0].id;
   }
-  pSel.value = currentPersona;
-
-  threads = thrData.threads || [];
-  renderThreadList();
-  if (!currentThread && threads.length > 0) {
-    await openThread(threads[0].id);
-  } else {
-    renderChat();
-  }
+  sel.value = currentPersona;
+  await renderPersona();
 }
 
-function renderThreadList() {
-  const box = document.getElementById("threadList");
-  box.innerHTML = "";
-  for (const t of threads) {
-    const btn = document.createElement("button");
-    btn.className = "thr-btn" + (currentThread?.id === t.id ? " active" : "");
-    btn.textContent = t.title || "Chat";
-    btn.onclick = () => openThread(t.id);
-    box.appendChild(btn);
-  }
-}
-
-async function openThread(id) {
-  const data = await api(`/api/chat/threads/${encodeURIComponent(id)}`);
-  currentThread = data.thread;
-  if (currentThread.personaId) {
-    currentPersona = currentThread.personaId;
-    document.getElementById("personaSelect").value = currentPersona;
-  }
-  renderThreadList();
-  renderChat();
-  switchView("chat");
-}
-
-function renderCardHtml(card) {
-  const d = card.data || {};
-  if (card.type === "profile_card") {
-    return `<div class="inline-card">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-        <strong>${esc(d.displayName)} (${esc(d.personaId)}) — ${esc(d.city || "")}</strong>
-        <span class="pill on">${esc(d.wardrobeCount || 0)} outfits · ${esc(d.belongingsCount || 0)} belongings</span>
-      </div>
-      ${d.weather ? `<div style="font-size:12px;color:var(--ok)">Live weather: ${esc(d.weather)} · Today's pick: ${esc(d.todayOutfit || "")}</div>` : ""}
-      ${d.cardUrl ? `<img class="card-img" src="${esc(d.cardUrl)}" alt="Cast Profile Card" />` : ""}
-      <div style="display:flex;gap:8px;flex-wrap:wrap">
-        <button class="btn primary" onclick="sendQuick('Pitch 3 episode ideas for today')">Pitch 3 Ideas</button>
-        <button class="btn" onclick="switchView('cast')">Open Cast Bible</button>
-      </div>
-    </div>`;
-  }
-  if (card.type === "pitch_cards") {
-    const pitches = d.pitches || [];
-    return `<div class="inline-card">
-      <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap">
-        <strong>Today's 3 Episode Pitches · ${esc(d.displayName)}</strong>
-        <span class="pill on">${esc(d.weather?.summary || "Live Weather")}</span>
-      </div>
-      <div class="pitch-grid">
-        ${pitches.map((p) => `<div class="pitch-box">
-          <h4>#${p.number}: ${esc(p.title)}</h4>
-          <p><strong>Hook:</strong> "${esc(p.hook)}"</p>
-          <p><strong>Twist:</strong> ${esc(p.twist)}</p>
-          <button class="btn primary" style="margin-top:auto" onclick="sendQuick('Produce pitch #${p.number}: ${esc(p.title).replace(/'/g,"")}')">Produce #${p.number}</button>
-        </div>`).join("")}
-      </div>
-    </div>`;
-  }
-  if (card.type === "episode_job") {
-    const jid = esc(d.jobId);
-    setTimeout(() => attachJobPoller(d.jobId), 80);
-    return `<div class="inline-card" id="job-card-${jid}">
-      <div style="display:flex;justify-content:space-between;align-items:center">
-        <strong>Autonomous Sprite Production · ${jid}</strong>
-        <span class="pill" id="job-state-${jid}">starting</span>
-      </div>
-      <div id="job-body-${jid}" class="logs-mini">Starting Exa → OpenRouter → Deepgram → Playwright → FFmpeg...</div>
-    </div>`;
-  }
-  if (card.type === "persona_reply") {
-    return `<div class="inline-card">
-      <div style="display:flex;justify-content:space-between">
-        <strong>${esc(d.displayName)} (${esc(d.channel)})</strong>
-        <span class="pill on">${esc(d.model || "")}</span>
-      </div>
-      <div style="font-size:15px;padding:10px 12px;background:var(--bg);border-radius:10px;border-left:3px solid var(--accent)">"${esc(d.reply)}"</div>
-    </div>`;
-  }
-  if (card.type === "routine") {
-    return `<div class="inline-card">
-      <div style="display:flex;justify-content:space-between">
-        <strong>Scheduled Routine: ${esc(d.name)}</strong>
-        <span class="pill on">${esc(d.schedule)}</span>
-      </div>
-      <div style="font-size:12.5px;color:var(--muted)">${esc(d.prompt)}</div>
-    </div>`;
-  }
-  if (card.type === "connectors") {
-    const list = d.connectors?.optionalTargets || [];
-    return `<div class="inline-card">
-      <strong>Zero-Secret Fly Sprites Connectors</strong>
-      <div style="display:flex;flex-wrap:wrap;gap:6px">${list.map((c) => `<span class="pill ${c.connected ? "on" : ""}">${c.provider === "custom_api" ? "buffer" : c.provider}</span>`).join("")}</div>
-    </div>`;
-  }
-  return "";
-}
-
-function attachJobPoller(jobId) {
-  if (!jobId || jobPollers.has(jobId)) return;
-  const tick = async () => {
-    try {
-      const job = await api(`/api/jobs/${encodeURIComponent(jobId)}`);
-      const st = document.getElementById(`job-state-${jobId}`);
-      const body = document.getElementById(`job-body-${jobId}`);
-      if (!st || !body) { clearInterval(jobPollers.get(jobId)); jobPollers.delete(jobId); return; }
-      st.textContent = job.state;
-      if (job.state === "ready") {
-        st.className = "pill on";
-        clearInterval(jobPollers.get(jobId));
-        jobPollers.delete(jobId);
-        const base = `/api/media/${encodeURIComponent(job.personaId)}/${encodeURIComponent(job.episodeSlug)}`;
-        body.className = "job-theater";
-        body.innerHTML = `
-          <div class="phone-mini"><video controls playsinline src="${base}/final.mp4"></video></div>
-          <div style="display:flex;flex-direction:column;gap:8px">
-            <div style="display:flex;gap:6px;flex-wrap:wrap">
-              <span class="pill on">${job.assemble?.durationSec}s</span>
-              <span class="pill on">${job.assemble?.audioCheck?.integrated_lufs} LUFS</span>
-              <span class="pill on">QA: ${job.qa?.verdict}</span>
-            </div>
-            <img class="card-img" src="${base}/qa/qa-beats.png" alt="QA Beats" />
-            <div class="logs-mini">${esc((job.logs || []).slice(-6).join("\n"))}</div>
-          </div>`;
-      } else {
-        body.textContent = (job.logs || []).join("\n");
-        if (job.state === "failed") {
-          clearInterval(jobPollers.get(jobId));
-          jobPollers.delete(jobId);
-        }
-      }
-    } catch {}
-  };
-  tick();
-  jobPollers.set(jobId, setInterval(tick, 2500));
-}
-
-function renderChat() {
-  const scroll = document.getElementById("chatScroll");
-  if (!currentThread || currentThread.messages.length === 0) {
-    scroll.innerHTML = `<div class="empty-hero">
-      <h2>Message your AI Creator Studio Agent</h2>
-      <div class="chips">
-        <button class="chip" onclick="sendQuick('Build a new creator profile: 22yo Korean-Canadian vlogger in Vancouver covering hidden city spots and local tech')">Create a new Cast Profile</button>
-        <button class="chip" onclick="sendQuick('Show my active Cast Profile and today\\'s weather-matched outfit')">Inspect Cast Profile + Live Weather</button>
-        <button class="chip" onclick="sendQuick('Pitch 3 episode ideas for today')">Pitch 3 Ideas for Today</button>
-        <button class="chip" onclick="sendQuick('Reply to this TikTok comment in character: wait how do Fly Sprites keep API keys off the VM?')">Reply to a Comment in Character</button>
-      </div>
-    </div>`;
-    return;
-  }
-
-  scroll.innerHTML = currentThread.messages
-    .map((m) => `<div class="bubble-row ${m.role}">
-      ${m.toolTraces?.length ? `<div class="traces">${m.toolTraces.map((t) => `<span class="trace-pill">${esc(t.name)}: ${esc(t.summary)}</span>`).join("")}</div>` : ""}
-      <div class="bubble">${esc(m.content)}</div>
-      ${(m.cards || []).map(renderCardHtml).join("")}
-    </div>`)
-    .join("");
-  scroll.scrollTop = scroll.scrollHeight;
-}
-
-async function sendQuick(text) {
-  document.getElementById("chatInput").value = text;
-  await sendMessage();
-}
-window.sendQuick = sendQuick;
-window.switchView = switchView;
-
-async function sendMessage() {
-  const input = document.getElementById("chatInput");
-  const msg = input.value.trim();
-  if (!msg) return;
-  input.value = "";
-  const btn = document.getElementById("btnSend");
-  btn.disabled = true;
-
-  if (!currentThread) {
-    const created = await api("/api/chat/threads", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ personaId: currentPersona }),
-    });
-    currentThread = created.thread;
-  }
-  currentThread.messages.push({ id: "tmp", role: "user", content: msg, timestamp: new Date().toISOString() });
-  renderChat();
-
-  const scroll = document.getElementById("chatScroll");
-  const thinking = document.createElement("div");
-  thinking.className = "bubble-row assistant";
-  thinking.innerHTML = `<div class="bubble" style="color:var(--muted)">Working on Sprite tools...</div>`;
-  scroll.appendChild(thinking);
-  scroll.scrollTop = scroll.scrollHeight;
-
-  try {
-    const res = await api("/api/chat/message", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ threadId: currentThread.id, message: msg, personaId: currentPersona }),
-    });
-    currentThread = res.thread;
-    await loadBootstrap();
-    renderChat();
-  } catch (err) {
-    thinking.innerHTML = `<div class="bubble" style="color:var(--err)">Error: ${esc(err.message)}</div>`;
-  } finally {
-    btn.disabled = false;
-  }
-}
-
-async function renderCastView() {
+async function renderPersona() {
   const p = personas.find((x) => x.id === currentPersona);
   if (!p) return;
-  document.getElementById("castTitle").textContent = `${p.displayName} (${p.id})`;
-  document.getElementById("castCardImg").src = `/api/cast/${encodeURIComponent(p.id)}/file/profile-card.png?t=${Date.now()}`;
+  document.getElementById("castHeading").textContent = `${p.displayName} — Cast Profile Card`;
+  const cardImg = document.getElementById("profileCardImg");
+  cardImg.src = `/api/cast/${encodeURIComponent(p.id)}/file/profile-card.png?t=${Date.now()}`;
+  cardImg.style.display = p.hasProfileCard ? "block" : "none";
+
   const w = await api(`/api/cast/${encodeURIComponent(p.id)}/weather`).catch(() => null);
-  document.getElementById("weatherPill").textContent = w?.weather?.summary || "Weather n/a";
+  document.getElementById("weatherBadge").textContent = w?.weather?.summary || "Weather n/a";
   const rec = (w?.recommendedOutfit || "").toLowerCase();
   document.getElementById("wardrobeGrid").innerHTML = (p.bible?.wardrobe || [])
     .map((o) => {
-      const isToday = rec.includes(o.name.toLowerCase());
-      return `<div class="w-card ${isToday ? "today" : ""}">
-        <div style="font-size:10.5px;color:var(--blue);font-weight:700">${esc(o.weatherTag)}${isToday ? " · TODAY" : ""}</div>
-        <div style="font-size:13.5px;font-weight:700;margin-top:2px">${esc(o.name)}</div>
-        <div style="font-size:12px;color:var(--muted);margin-top:4px">${esc(o.garments)}</div>
+      const today = rec.includes(o.name.toLowerCase());
+      return `<div class="w-card ${today ? "today" : ""}">
+        <div style="font-size:10.5px;color:var(--blue);font-weight:700">${o.weatherTag}${today ? " · TODAY" : ""}</div>
+        <div style="font-weight:700;margin-top:2px">${o.name}</div>
+        <div style="font-size:12px;color:var(--muted);margin-top:4px">${o.garments}</div>
       </div>`;
     })
     .join("");
+
   document.getElementById("belongingsBody").innerHTML = (p.bible?.belongings || [])
-    .map((b) => `<tr><td><strong>${esc(b.category)}</strong></td><td>${esc(b.spec)}</td><td style="color:var(--muted)">${esc(b.referenceNote)}</td></tr>`)
+    .map((b) => `<tr><td><strong>${b.category}</strong></td><td>${b.spec}</td><td style="color:var(--muted)">${b.referenceNote}</td></tr>`)
     .join("");
-}
 
-async function renderEpisodesView() {
-  const p = personas.find((x) => x.id === currentPersona);
-  const grid = document.getElementById("episodesGrid");
-  if (!p || !p.episodes.length) {
-    grid.innerHTML = `<div style="color:var(--muted);font-size:13px">No episodes yet — ask the agent in Chat to produce one.</div>`;
-    return;
+  const epSel = document.getElementById("episodeSelect");
+  epSel.innerHTML = (p.episodes || []).map((s) => `<option value="${s}">${s}</option>`).join("");
+  if (p.episodes?.length) {
+    currentSlug = p.episodes[0];
+    epSel.value = currentSlug;
+    await renderEpisode(currentSlug);
+  } else {
+    currentSlug = null;
+    document.getElementById("episodeEmpty").style.display = "block";
+    document.getElementById("episodeTheater").style.display = "none";
   }
-  grid.innerHTML = p.episodes
-    .map((slug) => {
-      const base = `/api/media/${encodeURIComponent(p.id)}/${encodeURIComponent(slug)}`;
-      return `<div class="w-card" style="display:flex;flex-direction:column;gap:8px">
-        <div style="font-family:var(--mono);font-size:11.5px;color:var(--accent)">${esc(slug)}</div>
-        <div class="phone-mini"><video controls playsinline poster="${base}/cover-9x16.jpg" src="${base}/final.mp4"></video></div>
-      </div>`;
-    })
-    .join("");
 }
 
-async function renderRoutinesView() {
-  const data = await api("/api/routines");
-  const list = document.getElementById("routinesList");
-  if (!data.routines?.length) {
-    list.innerHTML = `<div style="color:var(--muted);font-size:13px">No routines yet. Add one or ask the agent in Chat.</div>`;
-    return;
-  }
-  list.innerHTML = data.routines
-    .map((r) => `<div class="w-card" style="display:flex;justify-content:space-between;align-items:center;gap:10px">
-      <div><strong>${esc(r.name)}</strong> <span class="pill on">${esc(r.schedule)}</span><div style="font-size:12px;color:var(--muted);margin-top:3px">${esc(r.prompt)}</div></div>
-      <span class="pill ${r.enabled ? "on" : ""}">${r.enabled ? "Active" : "Paused"}</span>
-    </div>`)
-    .join("");
+async function renderEpisode(slug) {
+  const ep = await api(`/api/episodes/${encodeURIComponent(currentPersona)}/${encodeURIComponent(slug)}`);
+  document.getElementById("episodeEmpty").style.display = "none";
+  document.getElementById("episodeTheater").style.display = "grid";
+  const base = `/api/media/${encodeURIComponent(currentPersona)}/${encodeURIComponent(slug)}`;
+  const player = document.getElementById("playerBox");
+  window.__show = (mode) => {
+    if (mode === "cover" && ep.hasCover) {
+      player.innerHTML = `<img src="${base}/cover-9x16.jpg?t=${Date.now()}" alt="Cover" />`;
+    } else if (ep.hasFinalMp4) {
+      player.innerHTML = `<video controls playsinline src="${base}/final.mp4?t=${Date.now()}"></video>`;
+    } else {
+      player.innerHTML = `<div style="padding:20px;color:var(--muted);font-size:12px">Upload clips or run render_episode over MCP.</div>`;
+    }
+  };
+  window.__show(ep.hasFinalMp4 ? "video" : "cover");
+  document.getElementById("qaBeatsImg").src = ep.hasQaBeats ? `${base}/qa/qa-beats.png?t=${Date.now()}` : "";
+  document.getElementById("scriptBox").textContent = ep.scriptMd || "No SCRIPT.md";
+  document.getElementById("captionsBox").textContent = ep.captionsMd || "No CAPTIONS.md";
+  document.getElementById("reviewBox").textContent = ep.reviewMd || "No REVIEW.md";
 }
 
-async function renderConnectorsView() {
-  const health = await api("/api/health");
-  const cards = [
-    ...(health.engines || []).map((e) => `<div class="w-card"><div style="font-size:11px;color:var(--blue);font-weight:700">ENGINE · ${esc(e.kind)}</div><div style="font-weight:700;margin-top:2px">${esc(e.label)}</div><div style="font-size:12px;color:var(--muted);margin-top:4px">${esc(e.detail)}</div></div>`),
-    ...(health.connectors?.optionalTargets || []).map((c) => `<div class="w-card"><div style="font-size:11px;color:${c.connected ? "var(--ok)" : "var(--muted)"};font-weight:700">CONNECTOR · ${c.connected ? "CONNECTED" : "AVAILABLE"}</div><div style="font-weight:700;margin-top:2px">${esc(c.provider === "custom_api" ? "buffer" : c.provider)}</div></div>`),
-  ];
-  document.getElementById("connectorsBox").innerHTML = cards.join("");
-}
-
-document.querySelectorAll(".nav-btn").forEach((b) => (b.onclick = () => switchView(b.dataset.view)));
-document.getElementById("btnSend").onclick = sendMessage;
-document.getElementById("chatInput").onkeydown = (e) => { if (e.key === "Enter") sendMessage(); };
-document.getElementById("btnNewChat").onclick = async () => {
-  const res = await api("/api/chat/threads", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ personaId: currentPersona }) });
-  currentThread = res.thread;
-  await loadBootstrap();
-  switchView("chat");
-};
-document.getElementById("personaSelect").onchange = (e) => {
-  currentPersona = e.target.value;
-  renderCastView();
-};
-document.getElementById("engineSelect").onchange = async (e) => {
-  await api("/api/engines", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ engine: e.target.value }) });
-};
-document.getElementById("btnCheckpoint").onclick = async () => {
-  const b = document.getElementById("btnCheckpoint");
-  b.disabled = true;
-  const r = await api("/api/checkpoints", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ comment: "ui" }) });
-  b.textContent = r.ok ? "Saved!" : "Local";
-  setTimeout(() => { b.textContent = "Checkpoint"; b.disabled = false; }, 1800);
-};
+document.getElementById("personaSelect").onchange = (e) => { currentPersona = e.target.value; renderPersona(); };
+document.getElementById("episodeSelect").onchange = (e) => { currentSlug = e.target.value; renderEpisode(currentSlug); };
+document.getElementById("btnShowVideo").onclick = () => window.__show?.("video");
+document.getElementById("btnShowCover").onclick = () => window.__show?.("cover");
 document.getElementById("btnUploadAvatar").onclick = () => document.getElementById("avatarUpload").click();
 document.getElementById("avatarUpload").onchange = async (e) => {
   const f = e.target.files?.[0];
@@ -624,23 +271,47 @@ document.getElementById("avatarUpload").onchange = async (e) => {
   const form = new FormData();
   form.append("file", f, f.name);
   await api(`/api/cast/${encodeURIComponent(currentPersona)}/avatar`, { method: "POST", body: form });
-  await loadBootstrap();
-  renderCastView();
+  await loadAll();
 };
 document.getElementById("btnRenderCard").onclick = async () => {
   await api(`/api/cast/${encodeURIComponent(currentPersona)}/render-card`, { method: "POST" });
-  renderCastView();
+  await loadAll();
 };
-document.getElementById("btnQuickRoutine").onclick = async () => {
-  await api("/api/routines", {
+document.getElementById("btnUploadClips").onclick = () => { if (currentSlug) document.getElementById("clipUpload").click(); };
+document.getElementById("clipUpload").onchange = async (e) => {
+  if (!e.target.files?.length || !currentSlug) return;
+  const form = new FormData();
+  form.append("kind", "clips");
+  for (const f of e.target.files) form.append("files", f, f.name);
+  await api(`/api/episodes/${encodeURIComponent(currentPersona)}/${encodeURIComponent(currentSlug)}/upload`, { method: "POST", body: form });
+  await renderEpisode(currentSlug);
+};
+document.getElementById("btnReassemble").onclick = async () => {
+  if (!currentSlug) return;
+  await api(`/api/episodes/${encodeURIComponent(currentPersona)}/${encodeURIComponent(currentSlug)}/render`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ personaId: currentPersona, name: "Morning Weather + 3 Pitches", schedule: "0 15 * * *", prompt: "Check live city weather, research local trends via Exa, and prepare 3 episode pitches for approval." }),
+    body: JSON.stringify({ mode: "uploaded-clips" }),
   });
-  renderRoutinesView();
+  alert("Assembly started on Sprite — refresh in ~30s to watch final.mp4.");
 };
+document.getElementById("btnCheckpoint").onclick = async () => {
+  const b = document.getElementById("btnCheckpoint");
+  b.disabled = true;
+  await api("/api/checkpoints", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ comment: "viewer" }) });
+  b.textContent = "Saved!";
+  setTimeout(() => { b.textContent = "Checkpoint"; b.disabled = false; }, 1800);
+};
+document.querySelectorAll(".tab").forEach((t) => {
+  t.onclick = () => {
+    document.querySelectorAll(".tab").forEach((x) => x.classList.remove("active"));
+    document.querySelectorAll(".panel").forEach((x) => x.classList.remove("active"));
+    t.classList.add("active");
+    document.getElementById(`p-${t.dataset.t}`).classList.add("active");
+  };
+});
 
-loadBootstrap();
+loadAll();
 </script>
 </body>
 </html>

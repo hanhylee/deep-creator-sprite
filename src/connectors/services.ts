@@ -1,7 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { findConnector, gatewayFetch } from "./gateway.ts";
-import { unifiedChat, type UnifiedChatMessage } from "./llm.ts";
 
 export interface WordTimestamp {
   text: string;
@@ -61,20 +60,6 @@ export async function searchExa(
 }
 
 /**
- * Unified LLM Chat — routes through the user's selected engine (Claude Code, Codex, Gemini CLI,
- * or OpenRouter Connector) seamlessly.
- */
-export async function openRouterChat(params: {
-  model?: string;
-  messages: UnifiedChatMessage[];
-  temperature?: number;
-  maxTokens?: number;
-  responseFormatJson?: boolean;
-}): Promise<{ text: string; model: string; usage?: Record<string, unknown> }> {
-  return unifiedChat(params);
-}
-
-/**
  * Deepgram Connector (STT) — Linux-native word-level timestamps replacing macOS apple-transcribe.
  */
 export async function transcribeWithDeepgram(
@@ -127,7 +112,7 @@ export async function transcribeWithDeepgram(
 }
 
 /**
- * Deepgram Connector (TTS) — Aura-2 voice synthesis for rapid scratch-track / demo episodes.
+ * Deepgram Connector (TTS) — Aura-2 voice synthesis for rapid scratch-track episodes.
  */
 export async function synthesizeSpeechDeepgram(
   text: string,
@@ -157,7 +142,6 @@ export async function synthesizeSpeechDeepgram(
 
 /**
  * Pinecone Connector — Semantic episode continuity memory (anti-repeat + callback recall).
- * Uses Pinecone's hosted inference + serverless index via the Sprites gateway.
  */
 const DEFAULT_PINECONE_INDEX =
   process.env.PINECONE_INDEX_NAME || "creator-memory";
@@ -261,38 +245,44 @@ export async function upsertEpisodeMemory(
     if (!vector || vector.length === 0) {
       return { syncedToPinecone: false, detail: "Empty embedding returned" };
     }
-    const res = await gatewayFetch(
-      "pinecone",
-      `/indexes/${encodeURIComponent(indexName)}/vectors/upsert`,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Pinecone-API-Version": "2025-04",
-        },
-        body: JSON.stringify({
-          namespace: record.personaId,
-          vectors: [
-            {
-              id: record.id,
-              values: vector,
-              metadata: {
-                personaId: record.personaId,
-                slug: record.slug,
-                date: record.date,
-                title: record.title,
-                topic: record.topic,
-                framing: record.framing,
-                outfit: record.outfit,
-                tone: record.tone,
-                summary: record.summary.slice(0, 600),
+    const doUpsert = () =>
+      gatewayFetch(
+        "pinecone",
+        `/indexes/${encodeURIComponent(indexName)}/vectors/upsert`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Pinecone-API-Version": "2025-04",
+          },
+          body: JSON.stringify({
+            namespace: record.personaId,
+            vectors: [
+              {
+                id: record.id,
+                values: vector,
+                metadata: {
+                  personaId: record.personaId,
+                  slug: record.slug,
+                  date: record.date,
+                  title: record.title,
+                  topic: record.topic,
+                  framing: record.framing,
+                  outfit: record.outfit,
+                  tone: record.tone,
+                  summary: record.summary.slice(0, 600),
+                },
               },
-            },
-          ],
-        }),
-        signal: AbortSignal.timeout(20_000),
-      },
-    );
+            ],
+          }),
+          signal: AbortSignal.timeout(20_000),
+        },
+      );
+    let res = await doUpsert();
+    if (res.status >= 500) {
+      await Bun.sleep(800);
+      res = await doUpsert();
+    }
     if (!res.ok) {
       return {
         syncedToPinecone: false,
@@ -448,7 +438,7 @@ export async function uploadEpisodeToBox(
     return {
       ok: false,
       uploaded: [],
-      detail: "Box connector not attached (connect Box OAuth in Fly Dashboard to enable automatic export)",
+      detail: "Box connector not attached (connect Box OAuth in Fly Dashboard to enable export)",
     };
   }
   const uploaded: string[] = [];
@@ -495,9 +485,6 @@ export async function uploadEpisodeToBox(
   };
 }
 
-/**
- * Buffer Custom Connector (optional) — checks Buffer custom_api connectivity.
- */
 export async function checkBufferConnector(): Promise<{
   connected: boolean;
   detail: string;

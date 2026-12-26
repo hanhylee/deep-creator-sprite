@@ -1,30 +1,50 @@
 ---
 name: deep-creator-sprite
-description: Produce consistent 9:16 AI creator short-form videos, structured Cast Profiles, and in-character social replies on a zero-secret Fly.io Sprite via MCP tools.
+description: Run a zero-LLM-API-cost, pro-vlogger 9:16 AI Creator Studio from inside Claude Code, Codex, Gemini CLI, Antigravity, Cursor, or T3 Code backed by a Fly.io Sprite MCP server (/mcp) with zero-secret Connectors (Deepgram, Pinecone, Exa, GitHub, Box, Buffer).
 ---
 
-# Deep Creator Sprite Skill (MCP-First Workflow)
+# Deep Creator Sprite — MCP Skill
 
-Use the `deep-creator-sprite` MCP server (`/mcp` on your Fly.io Sprite) so your own coding agent (Claude Code, Codex, Antigravity, Cursor, or T3 Code) acts as the showrunner while the Fly Sprite runs persistent Cast Bible storage, headless Playwright/Chromium, FFmpeg `-14.5 LUFS` mastering, and zero-secret Sprites Connectors (Deepgram, Pinecone, Exa, GitHub, Box, Buffer).
+**Your coding agent (using your existing LLM subscription) does 100% of the thinking, scripting, visual QA, and in-character replies.**  
+**The Fly.io Sprite (`/mcp`) does 100% of the persistent storage, Linux media compute (Playwright + Chromium + FFmpeg `-14.5 LUFS`), and zero-secret Sprites Connector calls (`Exa`, `Deepgram`, `Pinecone`, `GitHub`, `Box`, `Buffer`).**
 
-## 1. Always Lock the Cast Profile First
-Before pitching or producing any episode for a new persona, call `create_cast_profile` with a concrete brief (name, city, age, niche, everyday vibe). Inspect the returned `profile-card.png` and confirm:
-- Verbatim `neverChangeIdentityLock` (concrete physical optics, zero "cinematic/photorealistic/flawless" fluff)
-- 6 weather-matched rotating outfits
-- 8+ locked personal belongings (smartphone model & case, vehicle, umbrella, jewelry, bag, drinkware, apartment backdrop)
-- Banned AI-slop habits & verbatim `veo_voice_lock`
+## Step 1 — Create & Lock the Cast Profile First
 
-## 2. Check Live Weather + Continuity Memory Before Scripting
-Call `get_cast_profile` (returns live Open-Meteo weather + today's non-repeating outfit) and `research_topic` (returns live **Exa** sources + **Pinecone** past-episode memory).
-- Positive-first tone mix (~70% uplifting/helpful/discovery, ~30% calm reality checks; never two cautionary episodes back-to-back).
-- Never narrate visible outfits, room decor, or props aloud.
-- Never open with *"Hey guys"*, *"Okay genuinely curious"*, or *"If X, stop — do not Y"*.
+Never script or reply before a structured Cast Profile exists.
+1. Call `research_topic({ personaId: "cast-bibles", query: "<city> neighborhoods transit local culture" })` to ground real locations via **Exa**.
+2. Author a complete `StructuredCastBible` JSON object with:
+   - `id`, `displayName`, `age`, `city`, `latitude`, `longitude`, `niche`, `archetype`, `creativeReference`, `cameraOptics`
+   - `neverChangeIdentityLock`: verbatim 60–90 word physical appearance lock (concrete optics, visible pores/flyaways — ban *stunning, cinematic, photorealistic, flawless*)
+   - `wardrobe`: **6 weather-matched outfits** covering `sunny`, `rain`, `cold`, `overcast`, `mild`, `indoor`
+   - `belongings`: **8+ locked owned items** (Smartphone model & case, Vehicle/Commute, Rain Umbrella, Everyday Jewelry, Everyday Bag, Drinkware, Sunglasses, Apartment/Room Backdrop)
+   - `locations`: 6–8 real neighborhood micro-locations
+   - `storyArcs`: positive-first mix (~70% uplifting/discovery/helpful wins vs ~30% calm reality checks)
+   - `continuityRules` & `bannedAiSlop`
+   - `voice`: verbatim `veo_voice_lock` + `deepgram_tts_voice` (`aura-2-thalia-en` / `aura-2-apollo-en`)
+3. Call `save_cast_profile({ profile })` — the Sprite persists `profile.json`, `passport.md`, `personality.md`, `voice/voice-profile.json`, renders `profile-card.png` via Chromium, indexes it in **Pinecone**, and snapshots a 1-second **Sprite Checkpoint**.
 
-## 3. Produce, Master & Verify on the Sprite
-- Call `pitch_episode` for the 5-beat script + verbatim Google Flow `Omni 1.2 Flash` prompts + hook-only social captions.
-- Call `capture_web_broll` on verified source URLs for chrome-free mobile documentary receipts.
-- Call `produce_episode` (and poll `get_job_status`) to run **Deepgram Nova-3** word-level ASR, safe-zone kinetic captions, `1080×1920` editorial cover, **FFmpeg** 2-pass `-14.5 LUFS` mastering (`<= -1.0 dBTP`, 0 dead silences), and `qa-beats.png` / `qa-phone-360.png`.
-- Always inspect `qa-beats.png` and wait for explicit human approval before publishing.
+## Step 2 — Pitch & Script a 5-Beat Pro-Vlogger Episode (`40–55s`)
 
-## 4. In-Character Social Replies
-Use `reply_as_persona` for TikTok, Instagram, YouTube Shorts, or X replies so every response stays strictly locked to the persona's Cast Profile, live city weather, and Pinecone episode memory.
+1. Call `get_cast_profile({ personaId })` — reads live **Open-Meteo** city weather, today's weather-matched non-repeating outfit, and recent episode history.
+2. Call `research_topic({ personaId, query })` — fetches live **Exa** sources and checks **Pinecone** semantic continuity memory so you never repeat topics or framings.
+3. Author a 5-beat story (`95–130` spoken words total across 5 beats of `16–24` words each):
+   - Beat 1: Concrete lived mid-action hook (NEVER *"Hey guys"*, *"Okay genuinely curious"*, or *"If X, stop — do not Y"*).
+   - Beat 2: Real-world friction & stakes.
+   - Beat 3: Documentary visual receipt grounded in a real source URL (`brollUrl`).
+   - Beat 4: Deeper twist or nuance most people miss.
+   - Beat 5: Earned creator landing — cut cleanly on the final beat (no forced catchphrase outro).
+   - NEVER narrate visible outfits, room decor, or props aloud.
+   - Write hook-only platform captions (`tiktok`, `instagram`, `youtube`, `x`) — never dump the transcript.
+4. Call `save_episode_script({ personaId, script })`.
+
+## Step 3 — Render, Visually QA, & Sync on the Sprite
+
+1. Either upload real **Google Flow (`Omni 1.2 Flash`)** `.mp4` clips into the Companion Viewer (`mode: "uploaded-clips"`) OR run scratch voice synthesis (`mode: "scratch-tts"` using **Deepgram Aura-2** + live **Playwright** web B-roll):
+   - Call `render_episode({ personaId, episodeSlug, mode })`
+   - Poll `get_job_status({ jobId })` until `state === "ready"` (runs **Deepgram Nova-3** word-level ASR, Chromium safe-zone captions + `1080×1920` cover, **FFmpeg** 2-pass `-14.5 LUFS` / `<= -1.0 dBTP` mastering, `audio-check`, and `qa-beats.png`).
+2. Inspect `qa-beats.png`, `cover-9x16.jpg`, and `audioCheck` (`-14` to `-15.5 LUFS`, `<= -1.0 dBTP`, `0` dead silences) directly with your own multimodal agent.
+3. Call `sync_episode({ personaId, episodeSlug, qaVerdict, qaSummary, githubRepo })` to write `REVIEW.md`, update `LOG.md`, upsert memory to **Pinecone**, commit via **GitHub**, and export to **Box** (if connected). Never publish publicly without explicit owner approval.
+
+## Step 4 — In-Character Social Replies
+
+When drafting replies to TikTok, Instagram, YouTube, or X comments, call `get_cast_profile({ personaId, memoryQuery: viewerComment })` first, then reply strictly in-character honoring the persona's Personality Bible, live weather, owned belongings, banned AI-slop rules, and Pinecone episode callbacks.

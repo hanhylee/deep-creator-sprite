@@ -1,12 +1,12 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { openRouterChat, searchExa, upsertEpisodeMemory } from "../connectors/services.ts";
+import { upsertEpisodeMemory } from "../connectors/services.ts";
 import { renderProfileCard } from "../media/captions.ts";
 import { runProc } from "../media/assembler.ts";
 
 export interface WardrobeOutfit {
   id: string;
-  weatherTag: string; // e.g. "Rainy / Cold", "Sunny / Crisp", "Overcast / Dry", "Mild / In-Car", "Indoor / Cozy"
+  weatherTag: string;
   conditionKeys: Array<"rain" | "cold" | "sunny" | "overcast" | "mild" | "indoor">;
   name: string;
   garments: string;
@@ -367,7 +367,6 @@ export function pickOutfitForWeather(
       if (matched) {
         return `${matched.weatherTag} (${matched.name}): ${matched.garments}`;
       }
-      // Enforce cold-weather warmth rule (< 9°C)
       if (weather.temperatureC < 9) {
         const warm = pool.find(
           (o) =>
@@ -436,187 +435,35 @@ function slugifyPersona(input: string): string {
   );
 }
 
-function parseJsonStrict(raw: string): Record<string, unknown> {
-  const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  const candidate = fenced ? fenced[1].trim() : raw.trim();
-  const s = candidate.indexOf("{");
-  const e = candidate.lastIndexOf("}");
-  if (s === -1 || e === -1) throw new Error(`Invalid JSON from LLM: ${raw.slice(0, 180)}`);
-  return JSON.parse(candidate.slice(s, e + 1)) as Record<string, unknown>;
-}
-
 /**
- * Step 1 of the Agent Process:
- * Build a complete, Chloe-Park-depth Cast Profile (Passport, Weather-Matched Wardrobe,
- * Personal Belongings Continuity Inventory, Personality Bible, Voice Lock, Locations,
- * Banned AI-Slop Rules, and visual Chromium Profile Card) using Exa + OpenRouter + Pinecone + Sprite Checkpoint.
+ * Deterministic Zero-LLM Cast Profile Persistence:
+ * The user's own LLM agent (Claude Code / Codex / Gemini CLI / Antigravity / T3 Code)
+ * authors the StructuredCastBible using their existing subscription, then calls
+ * `save_cast_profile` over MCP to persist it on the Sprite, render `profile-card.png`
+ * in headless Chromium, index it in Pinecone, and snapshot a 1-second Sprite Checkpoint.
  */
-export async function createPersonaProfile(params: {
-  brief: string;
-  name?: string;
-  city?: string;
-  niche?: string;
-  age?: number;
-  voiceGender?: "female" | "male";
-}): Promise<{
+export async function saveCastProfile(
+  input: Omit<StructuredCastBible, "createdAt"> & { createdAt?: string },
+): Promise<{
   profile: CastProfile;
   checkpointId?: string;
   pineconeSync: { syncedToPinecone: boolean; detail: string };
 }> {
-  const cityHint = params.city?.trim() || "";
-  const nicheHint = params.niche?.trim() || "";
-  let localContext = "";
-
-  if (cityHint || nicheHint || params.brief) {
-    try {
-      const q = `${cityHint} ${nicheHint} local neighborhoods cafes transit street culture ${params.brief}`.trim();
-      const hits = await searchExa(q, 3);
-      localContext = hits
-        .map((h) => `- ${h.title} (${h.url}): ${(h.highlights?.join(" ") || h.text || "").slice(0, 260)}`)
-        .join("\n");
-    } catch {
-      localContext = "";
-    }
-  }
-
-  const defaultVoice =
-    params.voiceGender === "male" ? "aura-2-apollo-en" : "aura-2-thalia-en";
-
-  const systemPrompt = `You are a world-class AI creator casting director building an ultra-consistent, anti-AI-slop vertical vlogger Cast Bible (modeled after pro documentary-lifestyle phone vloggers).
-Every detail must be concrete, physical, and repeatable across 50+ episodes — zero generic adjectives like "stunning", "cinematic", "photorealistic", or "flawless".
-Return ONLY strict JSON matching the requested schema.`;
-
-  const userPrompt = `Create a deep, production-ready Creator Profile from this brief:
-Brief: ${params.brief}
-${params.name ? `Preferred Name: ${params.name}` : ""}
-${cityHint ? `City: ${cityHint}` : ""}
-${nicheHint ? `Niche: ${nicheHint}` : ""}
-${params.age ? `Age: ${params.age}` : ""}
-
-Real local context from Exa:
-${localContext || "Use real, accurate neighborhoods, transit corridors, and local culture for the chosen city."}
-
-Return strict JSON with this exact shape:
-{
-  "id": "kebab-case-persona-id",
-  "displayName": "Full Name",
-  "age": 24,
-  "city": "City, Region",
-  "latitude": 49.2827,
-  "longitude": -123.1207,
-  "niche": "Concise content niche",
-  "archetype": "2-sentence lived-in creator archetype",
-  "creativeReference": "1-sentence documentary/vlogger pacing reference",
-  "cameraOptics": "Exact phone model, lens, daylight auto-exposure, sensor grain & imperfection cues",
-  "neverChangeIdentityLock": "Single verbatim 60-90 word physical appearance lock (age, ethnicity/features, skin texture, hair, jewelry, everyday phone/case) safe to paste word-for-word into every image and video prompt",
-  "wardrobe": [
-    {
-      "id": "kebab-outfit-id",
-      "weatherTag": "Sunny / Crisp",
-      "conditionKeys": ["sunny", "mild"],
-      "name": "Short outfit title",
-      "garments": "Exact fabrics, colors, layering, and accessories",
-      "setting": "Specific real neighborhood street/spot",
-      "referencePrompt": "Full 9:16 anchor still prompt for this outfit"
-    }
-  ],
-  "belongings": [
-    {
-      "category": "Smartphone (Strict Lock)",
-      "spec": "Exact model, color, case material, zero charms/patterns",
-      "referenceNote": "Locked across all episodes"
-    }
-  ],
-  "locations": ["6-8 concrete real neighborhoods / micro-locations in the city"],
-  "storyArcs": [
-    { "name": "Local Discovery & Gems", "sharePct": 45, "description": "..." },
-    { "name": "Practical Wins & Math", "sharePct": 25, "description": "..." },
-    { "name": "Sharp Reality Checks", "sharePct": 30, "description": "..." }
-  ],
-  "continuityRules": [
-    "6 concrete continuity rules (weather-matching, anti-static-image drape variation, hand/prop budget, lived-in space variation, emotional alignment, anti-my-friend framing cap)"
-  ],
-  "bannedAiSlop": [
-    "6 concrete banned AI habits (no 'Hey guys', no narrating outfits/props aloud, no age self-intros, no catchphrase outros, no corporate buzzwords, no synthetic Canva text-bubble cards)"
-  ],
-  "voice": {
-    "deepgram_tts_voice": "${defaultVoice}",
-    "veo_voice_lock": "Exact verbatim voice & acoustic lock paragraph (accent, register, ~150 wpm cadence, emotional alignment, raw iPhone mic acoustics, zero music)",
-    "target_wpm": 152,
-    "max_words_per_8s_clip": 22
-  }
-}
-
-Requirements:
-- Provide exactly 6 distinct outfits in "wardrobe" covering: sunny, rainy, cold, overcast, mild/in-car, and indoor/cozy.
-- Provide at least 8 locked items in "belongings": Smartphone, Vehicle/Commute, Rain Umbrella, Everyday Jewelry, Everyday Bag, Drinkware, Sunglasses, Apartment/Room Backdrop.`;
-
-  const res = await openRouterChat({
-    messages: [
-      { role: "system", content: systemPrompt },
-      { role: "user", content: userPrompt },
-    ],
-    responseFormatJson: true,
-    temperature: 0.7,
-    maxTokens: 3200,
-  });
-
-  const parsed = parseJsonStrict(res.text);
-  const displayName = String(parsed.displayName || params.name || "New Creator").trim();
-  const id = slugifyPersona(String(parsed.id || displayName));
-  const rawVoice = (parsed.voice as Record<string, unknown>) || {};
-
+  const id = slugifyPersona(input.id || input.displayName);
   const bible: StructuredCastBible = {
+    ...input,
     id,
-    displayName,
-    age: Number(parsed.age || params.age || 24),
-    city: String(parsed.city || cityHint || "Vancouver, BC"),
-    latitude: Number(parsed.latitude ?? 49.2827),
-    longitude: Number(parsed.longitude ?? -123.1207),
-    niche: String(parsed.niche || nicheHint || "Local tech & city life"),
-    archetype: String(parsed.archetype || ""),
-    creativeReference: String(parsed.creativeReference || ""),
-    cameraOptics: String(
-      parsed.cameraOptics ||
-        "Shot on iPhone 15 Pro handheld/propped vertical 9:16, natural daylight auto-exposure, subtle shadow grain, visible skin texture.",
-    ),
-    neverChangeIdentityLock: String(parsed.neverChangeIdentityLock || ""),
-    wardrobe: Array.isArray(parsed.wardrobe)
-      ? (parsed.wardrobe as WardrobeOutfit[])
-      : [],
-    belongings: Array.isArray(parsed.belongings)
-      ? (parsed.belongings as BelongingItem[])
-      : [],
-    locations: Array.isArray(parsed.locations)
-      ? parsed.locations.map(String)
-      : [],
-    storyArcs: Array.isArray(parsed.storyArcs)
-      ? (parsed.storyArcs as Array<{
-          name: string;
-          sharePct: number;
-          description: string;
-        }>)
-      : [],
-    continuityRules: Array.isArray(parsed.continuityRules)
-      ? parsed.continuityRules.map(String)
-      : [],
-    bannedAiSlop: Array.isArray(parsed.bannedAiSlop)
-      ? parsed.bannedAiSlop.map(String)
-      : [],
+    createdAt: input.createdAt || new Date().toISOString(),
     voice: {
+      ...input.voice,
       persona_id: id,
-      display_name: displayName,
-      engine: "flow-omni-1.2-flash",
-      deepgram_tts_voice: String(rawVoice.deepgram_tts_voice || defaultVoice),
-      veo_voice_lock: String(rawVoice.veo_voice_lock || ""),
-      target_wpm: Number(rawVoice.target_wpm || 152),
-      max_words_per_8s_clip: Number(rawVoice.max_words_per_8s_clip || 22),
-      caption_style: {
+      display_name: input.displayName,
+      engine: input.voice.engine || "flow-omni-1.2-flash",
+      caption_style: input.voice.caption_style || {
         words_per_chunk: "2-3",
         safe_zone_1080x1920: { x_min: 88, x_max: 910, y_min: 260, y_max: 1440 },
       },
     },
-    createdAt: new Date().toISOString(),
   };
 
   const castDir = path.join(CAST_ROOT, id);
@@ -654,7 +501,14 @@ Requirements:
     );
   }
 
-  // Render visual 1400x920 Cast Profile Card via Chromium on the Sprite
+  const avatarJpg = path.join(castDir, "avatar-orig.jpg");
+  const avatarPng = path.join(castDir, "avatar-orig.png");
+  const avatarPath = (await exists(avatarJpg))
+    ? avatarJpg
+    : (await exists(avatarPng))
+      ? avatarPng
+      : undefined;
+
   await renderProfileCard(
     {
       id: bible.id,
@@ -669,11 +523,11 @@ Requirements:
       belongings: bible.belongings,
       locations: bible.locations,
       continuityRules: bible.continuityRules,
+      avatarPath,
     },
     path.join(castDir, "profile-card.png"),
   );
 
-  // Sync Cast Bible summary to Pinecone memory
   const pineconeSync = await upsertEpisodeMemory({
     id: `cast-bible:${id}`,
     personaId: "cast-bibles",
@@ -695,7 +549,7 @@ Requirements:
       checkpointId = m ? m[1] : "created";
     }
   } catch {
-    // local dev mode
+    // local mode
   }
 
   return {
