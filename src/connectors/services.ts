@@ -80,7 +80,7 @@ export async function openRouterChat(params: {
   const model =
     params.model ||
     process.env.CREATOR_LLM_MODEL ||
-    "google/gemini-2.5-flash";
+    "openai/gpt-4.1-mini";
 
   const body: Record<string, unknown> = {
     model,
