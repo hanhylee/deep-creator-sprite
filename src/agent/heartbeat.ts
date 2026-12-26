@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { queryEpisodeMemory, searchExa } from "../connectors/services.ts";
+import { queryEpisodeMemory, searchContext } from "../connectors/services.ts";
 import { callChloeLlm } from "../contractor/engine.ts";
 import {
   fetchCityWeather,
@@ -83,8 +83,8 @@ export async function runAutonomousHeartbeat(params?: {
       : "Vancouver transit housing urbanism or Fly.io Hack-mas AI agents 2026");
 
   // Strictly uses public organic persona namespace — NEVER touches any cust:* tenant namespace!
-  const [exaHits, mem] = await Promise.all([
-    searchExa(query, 3).catch(() => []),
+  const [contextHits, mem] = await Promise.all([
+    searchContext(query, 3).catch(() => []),
     queryEpisodeMemory(personaId, query, 4),
   ]);
 
@@ -99,7 +99,7 @@ STRICT VOICE & ENVIRONMENTAL CONSISTENCY RULES:
 Return strict JSON: { "title": "Short activity title", "xDraft": "Under 220 char authentic X post", "episodeAngle": "1-sentence 9:16 phone-real short idea consistent with today's live weather" }`,
     user: `Live weather: ${weather?.summary || "Vancouver"}
 Prior organic episodes (do not repeat): ${mem.matches.map((m) => m.title).join(", ") || "none"}
-Live Exa sources:\n${exaHits.map((h, i) => `[${i + 1}] ${h.title} (${h.url}): ${(h.highlights?.[0] || h.text || "").slice(0, 220)}`).join("\n")}`,
+Live Context.dev sources:\n${contextHits.map((h, i) => `[${i + 1}] ${h.title} (${h.url}): ${(h.highlights?.[0] || h.text || "").slice(0, 220)}`).join("\n")}`,
     jsonMode: true,
     maxTokens: 380,
   });
@@ -128,7 +128,7 @@ Live Exa sources:\n${exaHits.map((h, i) => `[${i + 1}] ${h.title} (${h.url}): ${
     brand: params?.brandName || "Organic / Vancouver",
     weather: weather?.summary,
     outfit,
-    sources: exaHits.map((h) => ({ title: h.title, url: h.url })),
+    sources: contextHits.map((h) => ({ title: h.title, url: h.url })),
   };
 
   const items = await listActivity();

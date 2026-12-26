@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { getConnectorSummary } from "./connectors/gateway.ts";
-import { getGitHubUser, queryEpisodeMemory, searchExa } from "./connectors/services.ts";
+import { getGitHubUser, queryEpisodeMemory, searchContext } from "./connectors/services.ts";
 import {
   fetchCityWeather,
   listPersonas,
@@ -107,11 +107,11 @@ switch (cmd) {
       console.error('Usage: bun run cli research --persona <id> --query "..."');
       process.exit(1);
     }
-    const [exa, memory] = await Promise.all([
-      searchExa(query, 5),
+    const [context, memory] = await Promise.all([
+      searchContext(query, 5),
       queryEpisodeMemory(personaId, query, 5),
     ]);
-    console.log(JSON.stringify({ exa, memory }, null, 2));
+    console.log(JSON.stringify({ context, memory }, null, 2));
     break;
   }
   case "render": {
@@ -138,7 +138,7 @@ Commands:
   status                                          Inspect zero-secret Sprites Connectors & personas
   cast --persona <id>                             Read Cast Bible + live Open-Meteo weather & outfit
   render-card --persona <id>                      Re-render visual 1400x920 profile-card.png
-  research --persona <id> --query "..."           Run Exa live search + Pinecone continuity check
+  research --persona <id> --query "..."           Run Context.dev live search + Pinecone continuity check
   render --persona <id> --slug <slug> [--mode scratch-tts|uploaded-clips]
                                                   Assemble via Deepgram Nova-3 + Chromium + FFmpeg -14.5 LUFS
 `);

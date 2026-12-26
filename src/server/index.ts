@@ -23,7 +23,11 @@ import {
   toggleRoutine,
 } from "../agent/routines.ts";
 import { getConnectorSummary } from "../connectors/gateway.ts";
-import { checkBufferConnector, getGitHubUser } from "../connectors/services.ts";
+import {
+  checkBufferConnector,
+  checkContextDevConnector,
+  getGitHubUser,
+} from "../connectors/services.ts";
 import {
   getTenantJob,
   listTenantJobs,
@@ -172,6 +176,11 @@ export async function handleRequest(req: Request): Promise<Response> {
         connected: false,
         detail: "unavailable",
       }));
+      const contextDev = await checkContextDevConnector().catch(() => ({
+        connected: false,
+        via: "context-public" as const,
+        detail: "unavailable",
+      }));
       return json({
         status: "ok",
         service: "chloe-park-contractor-sprite",
@@ -185,6 +194,7 @@ export async function handleRequest(req: Request): Promise<Response> {
         },
         mcpEndpoint: "/mcp",
         connectors,
+        contextDev,
         githubUser: ghUser?.login ?? null,
         buffer,
         timestamp: new Date().toISOString(),

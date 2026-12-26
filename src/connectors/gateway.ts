@@ -12,6 +12,7 @@ export interface SpriteConnector {
   provider: string;
   name?: string | null;
   display_name?: string | null;
+  upstream_host?: string | null;
   gateway_base_url: string;
   scopes?: string[] | null;
   usage_snippet?: string | null;
@@ -85,10 +86,10 @@ export async function findConnector(
   const lowered = customNameHint.toLowerCase();
   return (
     matches.find((c) =>
-      `${c.name ?? ""} ${c.display_name ?? ""} ${c.usage_snippet ?? ""}`
+      `${c.name ?? ""} ${c.display_name ?? ""} ${c.upstream_host ?? ""} ${c.usage_snippet ?? ""}`
         .toLowerCase()
         .includes(lowered),
-    ) ?? matches[0]
+    ) ?? null
   );
 }
 
@@ -142,9 +143,9 @@ export async function getConnectorSummary(): Promise<{
       })),
       restricted: list.restricted,
       optionalTargets: [
-        "exa",
         "deepgram",
         "pinecone",
+        "openrouter",
         "github",
         "box",
         "custom_api",
@@ -158,9 +159,9 @@ export async function getConnectorSummary(): Promise<{
       connected: [],
       restricted: [],
       optionalTargets: [
-        "exa",
         "deepgram",
         "pinecone",
+        "openrouter",
         "github",
         "box",
         "custom_api",

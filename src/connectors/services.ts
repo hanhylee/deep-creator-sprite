@@ -9,7 +9,7 @@ export interface WordTimestamp {
   confidence?: number;
 }
 
-export interface ExaSearchResult {
+export interface ContextSearchResult {
   title: string;
   url: string;
   publishedDate?: string;
@@ -31,32 +31,99 @@ export interface EpisodeMemoryRecord {
   score?: number;
 }
 
-/**
- * Exa Connector — live local news, trends, & verified public-record research.
- */
-export async function searchExa(
-  query: string,
-  numResults = 5,
-): Promise<ExaSearchResult[]> {
-  const res = await gatewayFetch("exa", "/search", {
+const CONTEXT_DEV_PUBLIC_BASE = "https://api.context.dev";
+
+async function fetchContextDev(
+  apiPath: string,
+  payload: Record<string, unknown>,
+): Promise<Response> {
+  const conn = await findConnector("custom_api", "context").catch(() => null);
+  const init: RequestInit = {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      query,
-      numResults,
-      type: "auto",
-      contents: {
-        text: { maxCharacters: 1200 },
-        highlights: { numSentences: 3 },
-      },
-    }),
+    body: JSON.stringify(payload),
     signal: AbortSignal.timeout(25_000),
+  };
+  if (conn) {
+    return gatewayFetch("custom_api", apiPath, init, "context");
+  }
+  // Zero-secret public fallback (Context.dev allows unauthenticated /v1/search & /v1/web/scrape)
+  return fetch(`${CONTEXT_DEV_PUBLIC_BASE}${apiPath}`, init);
+}
+
+/**
+ * Context.dev Connector — live web search & clean Markdown extraction for AI agents.
+ * Routes through Fly.io Sprites zero-secret custom_api connector (`context` -> `https://api.context.dev`)
+ * when attached, falling back cleanly to Context.dev's public endpoint with zero secrets on disk.
+ */
+export async function searchContext(
+  query: string,
+  numResults = 5,
+): Promise<ContextSearchResult[]> {
+  const res = await fetchContextDev("/v1/search", {
+    query,
+    index: { id: "web" },
+    limit: numResults,
   });
   if (!res.ok) {
-    throw new Error(`Exa connector error (${res.status}): ${await res.text()}`);
+    throw new Error(`Context.dev search error (${res.status}): ${await res.text()}`);
   }
-  const data = (await res.json()) as { results?: ExaSearchResult[] };
-  return data.results ?? [];
+  const data = (await res.json()) as {
+    results?: Array<{
+      url?: string;
+      title?: string;
+      description?: string;
+      published_at?: string | null;
+    }>;
+  };
+  return (data.results ?? []).slice(0, numResults).map((r) => {
+    const desc = (r.description || "").replace(/\s+/g, " ").trim();
+    return {
+      title: r.title || r.url || "Untitled",
+      url: r.url || "",
+      publishedDate: r.published_at ?? undefined,
+      text: desc.slice(0, 1200),
+      highlights: desc ? [desc.slice(0, 360)] : [],
+    };
+  });
+}
+
+export async function scrapeContextUrl(
+  url: string,
+): Promise<{ url: string; markdown: string }> {
+  const res = await fetchContextDev("/v1/web/scrape", { url });
+  if (!res.ok) {
+    throw new Error(`Context.dev scrape error (${res.status}): ${await res.text()}`);
+  }
+  const data = (await res.json()) as {
+    url?: string;
+    markdown?: { success?: boolean; data?: string | null };
+  };
+  return {
+    url: data.url || url,
+    markdown: (data.markdown?.data || "").slice(0, 4000),
+  };
+}
+
+export async function checkContextDevConnector(): Promise<{
+  connected: boolean;
+  via: "sprites-connector" | "context-public";
+  detail: string;
+}> {
+  const conn = await findConnector("custom_api", "context").catch(() => null);
+  if (conn) {
+    return {
+      connected: true,
+      via: "sprites-connector",
+      detail: `Context.dev custom_api connector ready (${conn.id})`,
+    };
+  }
+  return {
+    connected: false,
+    via: "context-public",
+    detail:
+      "Using public Context.dev endpoint (attach custom_api connector for api.context.dev to use your $40 credits)",
+  };
 }
 
 /**

@@ -5,7 +5,8 @@ import type { AuthContext } from "../auth/tenants.ts";
 import { findConnector, gatewayFetch } from "../connectors/gateway.ts";
 import {
   queryEpisodeMemory,
-  searchExa,
+  scrapeContextUrl,
+  searchContext,
   synthesizeSpeechDeepgram,
   upsertEpisodeMemory,
 } from "../connectors/services.ts";
@@ -870,13 +871,17 @@ const CONTRACTOR_TOOLS = [
     function: {
       name: "research_client_brand",
       description:
-        "Search the live web via Exa for the client's brand, website, pricing, features, or competitors so every talking point is grounded in real facts.",
+        "Search the live web (or scrape a verified public HTTPS brand page into clean Markdown) via Context.dev so every talking point is grounded in real facts.",
       parameters: {
         type: "object",
         properties: {
           query: {
             type: "string",
             description: "Concrete search query about the client's product or site.",
+          },
+          url: {
+            type: "string",
+            description: "Optional verified public HTTPS URL to scrape via Context.dev /v1/web/scrape.",
           },
         },
         required: ["query"],
@@ -1385,18 +1390,32 @@ ${pineconeRecall.matches.length ? pineconeRecall.matches.map((m) => `- [${m.date
       try {
         if (fn === "research_client_brand") {
           const q = String(args.query || brand.brandUrl || brand.brandName);
-          const hits = await searchExa(q, 4).catch(() => []);
+          const rawScrapeUrl = args.url ? String(args.url).trim() : "";
+          let scraped: { url: string; markdown: string } | null = null;
+          if (rawScrapeUrl) {
+            const safe = await assertSafePublicUrl(rawScrapeUrl);
+            scraped = await scrapeContextUrl(safe.toString()).catch(() => null);
+          }
+          const hits = await searchContext(q, 4).catch(() => []);
           store.logInteraction(
             params.threadId,
-            "exa_research",
-            `Researched "${q}" (${hits.length} live sources)`,
+            "context_research",
+            `Context.dev researched "${q}" (${hits.length} live sources${scraped ? " + page scrape" : ""})`,
           );
-          toolTraces.push({ name: fn, summary: `${hits.length} live Exa sources` });
-          out = hits.map((h) => ({
-            title: h.title,
-            url: h.url,
-            snippet: (h.highlights?.join(" ") || h.text || "").slice(0, 320),
-          }));
+          toolTraces.push({
+            name: fn,
+            summary: `${hits.length} live Context.dev sources${scraped ? " + scrape" : ""}`,
+          });
+          out = {
+            results: hits.map((h) => ({
+              title: h.title,
+              url: h.url,
+              snippet: (h.highlights?.join(" ") || h.text || "").slice(0, 360),
+            })),
+            ...(scraped
+              ? { scrapedPage: { url: scraped.url, markdown: scraped.markdown.slice(0, 1600) } }
+              : {}),
+          };
         } else if (fn === "save_talking_points") {
           if (args.productSummary || args.targetAudience || args.toneNotes) {
             store.updateBrandProfile({

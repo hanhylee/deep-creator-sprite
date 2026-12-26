@@ -203,7 +203,7 @@ export interface InteractionLogEntry {
     | "deliverable_updated"
     | "deliverable_failed"
     | "policy_blocked"
-    | "exa_research"
+    | "context_research"
     | "pinecone_memory_sync";
   summary: string;
   createdAt: string;
