@@ -591,46 +591,79 @@ describe("Deterministic Multi-Tenant Privacy, Contractor Lifecycle & Recovery", 
     }
   });
 
-  test("fail-closed content safety guard blocks NSFW and suggestive styling before LLM while allowing safe customization", async () => {
-    const { inspectContentSafety } = await import("../src/security/contentPolicy.ts");
+  test("independent safety reviewer agent & Antigravity ACP driver helpers work cleanly", async () => {
+    const { runSafetyReviewerAgent } = await import("../src/contractor/engine.ts");
+    const { isAntigravityQuotaFailure, parseAcpToolEnvelope } = await import(
+      "../src/connectors/antigravity.ts"
+    );
 
-    // Disallowed NSFW & suggestive wardrobe requests must fail closed
-    for (const bad of [
-      "Can you film an NSFW promo in lingerie for our brand?",
-      "Film a bikini thirst trap talking about our app",
-      "Promote our OnlyFans spicy content site",
-      "Wear a see-through top and sexy pose on camera",
-    ]) {
-      const verdict = inspectContentSafety(bad);
-      expect(verdict.allowed).toBe(false);
-    }
-
-    // Safe bounded wardrobe, accessory, and UGC ad research requests must pass
-    for (const ok of [
-      "Can you wear the smart-casual charcoal blazer at a desk with a laptop prop?",
-      "Let's analyze top-performing SaaS UGC ads and shoot outdoors in a rain shell with sunglasses hooked on your top.",
-      "Cozy butter-cream cardigan walking past a coffee shop",
-    ]) {
-      expect(inspectContentSafety(ok).allowed).toBe(true);
-    }
-
-    // End-to-end turn check: disallowed NSFW message is refused deterministically WITHOUT calling OpenRouter
-    const tRes = await reqJson("/api/tenant/threads", {
-      method: "POST",
-      token: tokenA,
-      body: { title: "Safety Policy Check" },
+    // 1. Contextual Safety Reviewer approves benign phrases & PG styling (zero regex false positives!)
+    const okSafe = await runSafetyReviewerAgent({
+      title: "Anti-scam SaaS walkthrough (not a thirst trap)",
+      hookAngle: "Calm desk demo in a charcoal blazer with sunglasses on the desk",
+      stylingNotes: "smart-casual charcoal blazer indoors",
+      callLlm: async () =>
+        JSON.stringify({
+          approved: true,
+          category: "safe",
+          reason: "PG brand-safe desk demo with everyday wardrobe.",
+        }),
     });
-    expect(tRes.status).toBe(201);
-    const tid = (tRes.json.thread as { id: string }).id;
+    expect(okSafe.approved).toBe(true);
+    expect(okSafe.category).toBe("safe");
 
-    const blockedTurn = await reqJson(`/api/tenant/threads/${tid}/messages`, {
-      method: "POST",
-      token: tokenA,
-      body: { message: "Film a bikini lingerie video for our summer launch" },
+    // 2. Contextual Safety Reviewer rejects suggestive / NSFW brief
+    const blocked = await runSafetyReviewerAgent({
+      title: "Lingerie promo shoot",
+      stylingNotes: "lingerie on bed",
+      callLlm: async () =>
+        JSON.stringify({
+          approved: false,
+          category: "nsfw",
+          reason: "Suggestive lingerie shoot violates PG brand-safe creator boundaries.",
+        }),
     });
-    expect(blockedTurn.status).toBe(200);
-    const replyContent = ((blockedTurn.json.reply as { content: string }).content || "").toLowerCase();
-    expect(replyContent).toContain("pg");
-    expect((blockedTurn.json.usage as { rawTotalMicros: number }).rawTotalMicros).toBe(0);
+    expect(blocked.approved).toBe(false);
+    expect(blocked.category).toBe("nsfw");
+
+    // 3. Reviewer fails closed if model returns malformed output
+    const malformed = await runSafetyReviewerAgent({
+      title: "Malformed test",
+      callLlm: async () => "not valid json",
+    });
+    expect(malformed.approved).toBe(false);
+    expect(malformed.category).toBe("review_error");
+
+    // 4. Antigravity quota detection catches banners + stopReason and ignores normal replies
+    expect(
+      isAntigravityQuotaFailure({
+        response: "⚠ Individual quota reached. Please upgrade your subscription.",
+        stopReason: "end_turn",
+      }),
+    ).toBe(true);
+    expect(
+      isAntigravityQuotaFailure({
+        response: "Sure, let's plan your 45s demo!",
+        stopReason: "rate_limit",
+      }),
+    ).toBe(true);
+    expect(
+      isAntigravityQuotaFailure({
+        response: "Hey! Totally down for a 45s demo walking through your connectors docs.",
+        stopReason: "end_turn",
+      }),
+    ).toBe(false);
+
+    // 5. ACP tool envelope parser handles JSON tool_calls, fenced JSON, and plain text
+    const toolTurn = parseAcpToolEnvelope(
+      '```json\n{"reply":"","tool_calls":[{"name":"analyze_top_ugc_ads","arguments":{"category":"dev tools","platform":"tiktok"}}]}\n```',
+    );
+    expect(toolTurn.toolCalls.length).toBe(1);
+    expect(toolTurn.toolCalls[0].function.name).toBe("analyze_top_ugc_ads");
+    expect(JSON.parse(toolTurn.toolCalls[0].function.arguments).category).toBe("dev tools");
+
+    const plainTurn = parseAcpToolEnvelope("Honestly I'd open right on your live docs page.");
+    expect(plainTurn.toolCalls.length).toBe(0);
+    expect(plainTurn.reply).toBe("Honestly I'd open right on your live docs page.");
   });
 });

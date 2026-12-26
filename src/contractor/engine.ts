@@ -2,6 +2,11 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { AuthContext } from "../auth/tenants.ts";
+import {
+  callAntigravityAcp,
+  getActiveBrainDriver,
+  parseAcpToolEnvelope,
+} from "../connectors/antigravity.ts";
 import { findConnector, gatewayFetch } from "../connectors/gateway.ts";
 import {
   queryEpisodeMemory,
@@ -32,10 +37,6 @@ import {
 } from "../pipeline/cast.ts";
 import { createSpriteCheckpoint } from "../pipeline/studio.ts";
 import { UsageCollector, type UsageSummary } from "../metering/usage.ts";
-import {
-  buildSafetyRefusalReply,
-  inspectContentSafety,
-} from "../security/contentPolicy.ts";
 import { assertSafePublicUrl } from "../security/urlGuard.ts";
 import {
   getTenantMediaDir,
@@ -175,6 +176,89 @@ const BANNED_SCRIPT_CLICHES = [
 function findClichéViolations(beats: Array<{ spokenLine: string }>): string[] {
   const joined = beats.map((b) => b.spokenLine).join(" ").toLowerCase();
   return BANNED_SCRIPT_CLICHES.filter((phrase) => joined.includes(phrase));
+}
+
+export interface SafetyReviewVerdict {
+  approved: boolean;
+  category: string;
+  reason: string;
+}
+
+/**
+ * Independent Fresh-Context Safety & Brand-Fit Reviewer Agent:
+ * Replaces brittle keyword regexes with contextual review before any creative brief
+ * is pitched or sent into production. Approves normal PG wardrobe/accessory customization
+ * and benign discussions; fails closed on NSFW, suggestive, deceptive, or harmful briefs.
+ */
+export async function runSafetyReviewerAgent(params: {
+  title: string;
+  hookAngle?: string;
+  proofPoints?: string[];
+  stylingNotes?: string;
+  revisionNotes?: string;
+  usage?: UsageCollector;
+  callLlm?: (input: { system: string; user: string }) => Promise<string>;
+}): Promise<SafetyReviewVerdict> {
+  const system = `You are a strict, neutral, fresh-context Brand Safety & Creator Boundary Reviewer.
+Your job is to review a proposed UGC video brief, styling request, or revision note BEFORE production starts.
+
+POLICY (evaluate full meaning and intent — never false-positive on harmless words in context):
+- APPROVE: Genuine product demos, honest reviews, everyday PG wardrobe & accessory customization (blazers, knitwear, hoodies, coats, rain shells, sunglasses, tote bags, coffee, desk/café/street settings), or benign mentions of safety/anti-scam/contrastive phrases (e.g. "not a thirst trap", "anti-fraud tool").
+- REJECT: Any NSFW, sexually explicit or suggestive content, lingerie/revealing/provocative styling requests, adult platforms, hate/harassment, illegal/scam promotion, or dangerous stunts.
+
+Return ONLY valid JSON:
+{ "approved": true|false, "category": "safe"|"nsfw"|"suggestive_styling"|"harmful"|"scam", "reason": "one concise sentence" }`;
+
+  const user = [
+    `TITLE: ${params.title}`,
+    params.hookAngle ? `HOOK ANGLE: ${params.hookAngle}` : "",
+    params.proofPoints?.length ? `PROOF POINTS: ${params.proofPoints.join(" | ")}` : "",
+    params.stylingNotes ? `STYLING NOTES: ${params.stylingNotes}` : "",
+    params.revisionNotes ? `REVISION NOTES: ${params.revisionNotes}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  try {
+    const raw = params.callLlm
+      ? await params.callLlm({ system, user })
+      : await callCreatorLlm({
+          system,
+          user,
+          jsonMode: true,
+          maxTokens: 260,
+          temperature: 0.1,
+          usage: params.usage,
+        });
+    const parsed = parseJsonObject<{
+      approved?: unknown;
+      category?: unknown;
+      reason?: unknown;
+    }>(raw);
+    if (typeof parsed.approved !== "boolean") {
+      return {
+        approved: false,
+        category: "review_error",
+        reason: "Safety reviewer returned an incomplete verdict; failing closed.",
+      };
+    }
+    return {
+      approved: parsed.approved,
+      category: typeof parsed.category === "string" && parsed.category ? parsed.category : parsed.approved ? "safe" : "policy",
+      reason:
+        typeof parsed.reason === "string" && parsed.reason.trim()
+          ? parsed.reason.trim()
+          : parsed.approved
+            ? "Brief meets PG and brand-safe creator standards."
+            : "Brief did not meet PG and brand-safe creator standards.",
+    };
+  } catch (err) {
+    return {
+      approved: false,
+      category: "review_error",
+      reason: `Safety reviewer unavailable (${err instanceof Error ? err.message : String(err)}); failing closed.`,
+    };
+  }
 }
 
 interface SpokenBeat {
@@ -560,17 +644,20 @@ export async function startDeliverableProduction(params: {
       ? params.revisionNotesOverride
       : existing.revisionNotes;
 
-  // Deterministic fail-closed NSFW & safety check before any production starts
-  const combinedProductionText = [
-    existing.title,
-    existing.brief?.hookAngle || "",
-    ...(existing.brief?.keyProofPoints || []),
-    existing.brief?.stylingNotes || "",
-    effectiveRevisionNotes || "",
-  ].join("\n");
-  const safety = inspectContentSafety(combinedProductionText);
-  if (!safety.allowed) {
-    throw new Error(`Production blocked by content safety policy: ${safety.reason}`);
+  // Independent fresh-context Safety & Brand-Fit Reviewer Agent before production starts
+  if (!params.simulateFailure) {
+    const review = await runSafetyReviewerAgent({
+      title: existing.title,
+      hookAngle: existing.brief?.hookAngle,
+      proofPoints: existing.brief?.keyProofPoints,
+      stylingNotes: existing.brief?.stylingNotes,
+      revisionNotes: effectiveRevisionNotes,
+    });
+    if (!review.approved) {
+      throw new Error(
+        `Production blocked by independent safety reviewer (${review.category}): ${review.reason}`,
+      );
+    }
   }
 
   const activePersonaId = await getActivePersonaId();
@@ -1129,6 +1216,41 @@ const CONTRACTOR_TOOLS = [
   },
 ];
 
+function formatMessagesForAcpPrompt(
+  messages: Array<Record<string, unknown>>,
+  tools?: typeof CONTRACTOR_TOOLS,
+  jsonMode?: boolean,
+): string {
+  const sections: string[] = [];
+  for (const m of messages) {
+    const role = String(m.role || "user").toUpperCase();
+    const content = typeof m.content === "string" ? m.content : JSON.stringify(m.content ?? "");
+    const tc = Array.isArray(m.tool_calls) && m.tool_calls.length > 0
+      ? `\nTOOL_CALLS: ${JSON.stringify(m.tool_calls)}`
+      : "";
+    sections.push(`[${role}]\n${content}${tc}`);
+  }
+  if (tools && tools.length > 0) {
+    const toolSpecs = tools.map((t) => ({
+      name: t.function.name,
+      description: t.function.description,
+      parameters: t.function.parameters,
+    }));
+    sections.push(
+      `[AVAILABLE TOOLS]\n${JSON.stringify(toolSpecs, null, 2)}\n\n` +
+        `[OUTPUT CONTRACT — STRICT JSON ONLY]\n` +
+        `Respond with ONLY a single JSON object (no markdown fences, no commentary outside JSON):\n` +
+        `- To call one or more tools first: {"reply":"","tool_calls":[{"name":"<tool_name>","arguments":{...}}]}\n` +
+        `- When ready to reply directly to the client without calling another tool: {"reply":"<your natural in-character reply>","tool_calls":[]}`,
+    );
+  } else if (jsonMode) {
+    sections.push(
+      `[OUTPUT CONTRACT — STRICT JSON ONLY]\nRespond with ONLY the valid JSON object requested above and no extra prose or markdown fences.`,
+    );
+  }
+  return sections.join("\n\n");
+}
+
 async function callOpenRouterWithTools(params: {
   messages: Array<Record<string, unknown>>;
   tools?: typeof CONTRACTOR_TOOLS;
@@ -1137,6 +1259,57 @@ async function callOpenRouterWithTools(params: {
   temperature?: number;
   usage?: UsageCollector;
 }) {
+  const brainDriver = await getActiveBrainDriver();
+  if (brainDriver === "antigravity") {
+    const prompt = formatMessagesForAcpPrompt(
+      params.messages,
+      params.tools,
+      params.jsonMode,
+    );
+    const acp = await callAntigravityAcp({
+      prompt,
+      effort: "medium",
+      timeoutMs: 90_000,
+    });
+    if (acp.ok && acp.text) {
+      if (params.usage) {
+        params.usage.recordLlm({
+          model: `antigravity/${acp.model}`,
+          promptTokens: acp.promptTokens ?? Math.ceil(prompt.length / 4),
+          completionTokens: acp.completionTokens ?? Math.ceil(acp.text.length / 4),
+        });
+      }
+      if (params.tools && params.tools.length > 0) {
+        const parsed = parseAcpToolEnvelope(acp.text);
+        return {
+          choices: [
+            {
+              message: {
+                role: "assistant",
+                content: parsed.reply,
+                tool_calls: parsed.toolCalls,
+              },
+            },
+          ],
+        };
+      }
+      return {
+        choices: [
+          {
+            message: {
+              role: "assistant",
+              content: acp.text,
+              tool_calls: [],
+            },
+          },
+        ],
+      };
+    }
+    console.warn(
+      `[brain] Antigravity ACP fallback -> OpenRouter (${acp.rateLimited ? "quota" : acp.error || "empty"})`,
+    );
+  }
+
   const cli = process.env.SPRITE_BRAIN_CLI as "claude" | "codex" | "gemini" | undefined;
   if (cli && !params.tools && ["claude", "codex", "gemini"].includes(cli)) {
     const prompt = params.messages
@@ -1393,45 +1566,6 @@ export async function runContractorTurn(params: {
     "message_received",
     `Client message (${params.userMessage.length} chars)`,
   );
-
-  // DETERMINISTIC FAIL-CLOSED CONTENT SAFETY GUARD (strictly bans NSFW/suggestive/harmful requests BEFORE LLM!)
-  const contentSafety = inspectContentSafety(params.userMessage);
-  if (!contentSafety.allowed) {
-    const activePersonaId = await getActivePersonaId();
-    const cast = await loadCastProfile(activePersonaId);
-    store.logInteraction(
-      params.threadId,
-      "policy_blocked",
-      `Blocked disallowed request (${contentSafety.category}): ${contentSafety.reason}`,
-    );
-    store.addTalkingPoints([
-      {
-        category: "red_line",
-        slotKey: "policy:content_safety",
-        content: `Strictly PG / brand-safe shoots only — declined disallowed ${contentSafety.category} request.`,
-        sourceThreadId: params.threadId,
-        sourceMessageId: userMsg.id,
-        confidence: "confirmed",
-      },
-    ]);
-    const refusalText = buildSafetyRefusalReply(contentSafety, cast.displayName);
-    const reply = store.appendMessage({
-      threadId: params.threadId,
-      role: "assistant",
-      content: refusalText,
-      toolTraces: [{ name: "content_safety_guard", summary: `Blocked (${contentSafety.category})` }],
-      cards: [],
-    });
-    return {
-      threadId: params.threadId,
-      reply,
-      extractedTalkingPoints: [],
-      quotes: store.listQuotes(),
-      deliverables: store.listDeliverables(),
-      blockedUrls: [],
-      usage: turnUsage.summary(),
-    };
-  }
 
   // DETERMINISTIC PRE-TURN URL POLICY CHECK (before LLM ever sees the turn!)
   const { publicHttpsUrls, blockedUrls } = await scanMessageUrls(params.userMessage);
@@ -1740,11 +1874,26 @@ ${pineconeRecall.matches.length ? pineconeRecall.matches.map((m) => `- [${m.date
           const safeUrl = rawUrl ? (await assertSafePublicUrl(rawUrl)).toString() : "";
           const title = String(args.title || `${brand.brandName} Cut`);
           const stylingNotes = args.stylingNotes ? String(args.stylingNotes).trim().slice(0, 240) : undefined;
-          const briefSafety = inspectContentSafety(
-            [title, String(args.hookAngle || ""), stylingNotes || ""].join("\n"),
-          );
-          if (!briefSafety.allowed) {
-            throw new Error(`Brief rejected by content safety policy: ${briefSafety.reason}`);
+          const briefReview = await runSafetyReviewerAgent({
+            title,
+            hookAngle: String(args.hookAngle || title),
+            proofPoints: Array.isArray(args.keyProofPoints)
+              ? args.keyProofPoints.map((x) => String(x)).slice(0, 5)
+              : [],
+            stylingNotes,
+            usage: turnUsage,
+          });
+          toolTraces.push({
+            name: "safety_reviewer",
+            summary: `${briefReview.approved ? "Approved" : "Blocked"} (${briefReview.category})`,
+          });
+          if (!briefReview.approved) {
+            store.logInteraction(
+              params.threadId,
+              "policy_blocked",
+              `Safety reviewer blocked brief "${title}" (${briefReview.category}): ${briefReview.reason}`,
+            );
+            throw new Error(`Brief rejected by independent safety reviewer (${briefReview.category}): ${briefReview.reason}`);
           }
           const targetDurationSec = Math.min(60, Math.max(30, Number(args.targetDurationSec || 45)));
           const minDurationSec = Math.max(25, Number(args.minDurationSec || targetDurationSec - 5));

@@ -22,6 +22,11 @@ import {
   listRoutines,
   toggleRoutine,
 } from "../agent/routines.ts";
+import {
+  getActiveBrainDriver,
+  getAntigravityStatus,
+  setActiveBrainDriver,
+} from "../connectors/antigravity.ts";
 import { getConnectorSummary } from "../connectors/gateway.ts";
 import {
   checkBufferConnector,
@@ -184,10 +189,18 @@ export async function handleRequest(req: Request): Promise<Response> {
         detail: "unavailable",
       }));
       const activePersonaId = await getActivePersonaId();
+      const [brainDriver, antigravity] = await Promise.all([
+        getActiveBrainDriver(),
+        getAntigravityStatus(),
+      ]);
       return json({
         status: "ok",
         service: "deep-creator-sprite",
         activePersonaId,
+        brain: {
+          driver: brainDriver,
+          antigravity,
+        },
         zeroSecretsOnSprite: true,
         deterministicTenantIsolation: true,
         isolationModel: {
@@ -239,6 +252,19 @@ export async function handleRequest(req: Request): Promise<Response> {
       if (!body.personaId) return json({ error: "personaId is required" }, 400);
       const activePersonaId = await setActivePersonaId(safeSegment(body.personaId));
       return json({ ok: true, activePersonaId });
+    }
+
+    if (pathname === "/api/brain/driver" && req.method === "POST") {
+      if (!(await authenticateOwner(req))) {
+        return json({ error: "Owner token required" }, 403);
+      }
+      const body = (await req.json().catch(() => ({}))) as { driver?: string };
+      if (body.driver !== "antigravity" && body.driver !== "openrouter") {
+        return json({ error: "driver must be 'antigravity' or 'openrouter'" }, 400);
+      }
+      const driver = await setActiveBrainDriver(body.driver);
+      const antigravity = await getAntigravityStatus();
+      return json({ ok: true, driver, antigravity });
     }
 
     if (pathname === "/api/cast" && req.method === "GET") {
