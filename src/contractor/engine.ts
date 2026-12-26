@@ -12,6 +12,7 @@ import {
 import {
   assembleEpisode,
   buildScratchClipFromAudio,
+  probeDuration,
   runProc,
   type AssemblePlan,
 } from "../media/assembler.ts";
@@ -543,16 +544,17 @@ export async function startDeliverableProduction(params: {
       }
 
       // STAGE 2: Generate evidence-grounded, cliché-checked script calibrated to targetDurationSec
-      let targetWords = Math.round(existing.targetDurationSec * 2.65);
+      // Fast WAV-only pacing loop (up to 3 attempts) measures real TTS duration BEFORE expensive FFmpeg assembly.
+      let targetWords = Math.round(existing.targetDurationSec * 2.85);
       const talkingPoints = store.listTalkingPoints(30);
       const heroStill = await resolveChloeWardrobeStill(outfit);
       const heroDst = path.join(framesDir, "hero-wardrobe.jpg");
       await fs.copyFile(heroStill, heroDst);
 
-      let finalAssemble: Awaited<ReturnType<typeof assembleEpisode>> | null = null;
       let finalScript: Awaited<ReturnType<typeof generateGroundedEditorialScript>> | null = null;
+      let beatWavs: string[] = [];
 
-      for (let attempt = 1; attempt <= 2; attempt++) {
+      for (let attempt = 1; attempt <= 3; attempt++) {
         store.updateRenderJob(jobId, {
           state: "producing_assets",
           appendLog: `Attempt ${attempt}: generating evidence-grounded 5-beat script (target ~${targetWords} words for ${existing.minDurationSec}-${existing.maxDurationSec}s window)`,
@@ -568,141 +570,163 @@ export async function startDeliverableProduction(params: {
         });
         finalScript = script;
 
-        await fs.writeFile(
-          path.join(epDir, "script.json"),
-          JSON.stringify(
-            {
-              deliverableId: existing.id,
-              version: nextVersion,
-              slug: epSlug,
-              quoteId: acceptedQuote.id,
-              title: existing.title,
-              outfit,
-              brollUrl,
-              revisionNotes: effectiveRevisionNotes,
-              evidence: evidence
-                ? {
-                    url: evidence.url,
-                    pageTitle: evidence.pageTitle,
-                    sections: evidence.sections.map((s) => s.filename),
-                    visibleHeadings: evidence.visibleHeadings,
-                  }
-                : null,
-              ...script,
-            },
-            null,
-            2,
-          ) + "\n",
-          "utf-8",
-        );
-
-        // Render REAL consumer-facing editorial visuals (ZERO storyboard boxes!)
-        const portraitPositions = ["16%", "20%", "14%"];
-        const portraitZooms = [1.0, 1.07, 1.03];
-        let portraitIdx = 0;
-        let proofIdx = 0;
-        const clipFiles: string[] = [];
-
+        const wavPaths: string[] = [];
+        let rawWavSec = 0;
         for (let i = 0; i < script.beats.length; i++) {
           const beat = script.beats[i];
           const idx = String(i + 1).padStart(2, "0");
-          const framePng = path.join(framesDir, `frame-${idx}.png`);
           const wavPath = path.join(clipsDir, `beat-${idx}.wav`);
-          const mp4Name = `clip-${idx}.mp4`;
-          const mp4Path = path.join(clipsDir, mp4Name);
-
-          if (beat.visualKind === "web_proof" && evidence && evidence.sections.length > 0) {
-            const sec = evidence.sections[proofIdx % evidence.sections.length];
-            proofIdx++;
-            await fs.copyFile(sec.path, framePng);
-          } else {
-            await renderEditorialPortraitFrame({
-              outPngPath: framePng,
-              photoPath: heroStill,
-              objectPositionY: portraitPositions[portraitIdx % portraitPositions.length],
-              zoomScale: portraitZooms[portraitIdx % portraitZooms.length],
-            });
-            portraitIdx++;
-          }
-
           await synthesizeSpeechDeepgram(
             beat.spokenLine,
             wavPath,
             cast.voiceProfile.deepgram_tts_voice,
           );
-          await buildScratchClipFromAudio(framePng, wavPath, mp4Path);
-          clipFiles.push(mp4Name);
+          rawWavSec += await probeDuration(wavPath);
+          wavPaths.push(wavPath);
+        }
+        beatWavs = wavPaths;
+
+        const actualWords = script.beats
+          .map((b) => b.spokenLine)
+          .join(" ")
+          .trim()
+          .split(/\s+/)
+          .filter(Boolean).length;
+        const estDur = Number(Math.max(5, rawWavSec - 0.6).toFixed(1));
+        const safeMin = existing.minDurationSec + 1.0;
+        const safeMax = existing.maxDurationSec - 1.0;
+
+        if (estDur >= safeMin && estDur <= safeMax) {
           store.updateRenderJob(jobId, {
-            appendLog: `Beat ${i + 1}/${script.beats.length} (${beat.visualKind}) synthesized & rendered`,
+            appendLog: `Audio pacing locked on attempt ${attempt}: ${actualWords} words -> ~${estDur}s (window ${existing.minDurationSec}-${existing.maxDurationSec}s)`,
           });
-        }
-
-        // Cross-seam B-roll overlays using real captured webpage sections
-        const brollPlans: AssemblePlan["broll"] = [];
-        if (evidence && evidence.sections.length > 0) {
-          brollPlans.push({
-            file: evidence.sections[0].filename,
-            bridge_seam: 1,
-            pre_seam: 0.9,
-            duration: 3.6,
-            zoom: "in",
-          });
-          if (evidence.sections.length >= 2 && clipFiles.length >= 4) {
-            brollPlans.push({
-              file: evidence.sections[evidence.sections.length - 1].filename,
-              bridge_seam: 2,
-              pre_seam: 0.8,
-              duration: 3.6,
-              zoom: "out",
-            });
-          }
-        }
-
-        const plan: AssemblePlan = {
-          clips: clipFiles,
-          broll: brollPlans,
-          ambient_db: -36.0,
-          caption_y: 1220,
-          replacements: [],
-          cover: {
-            frame: "frames/hero-wardrobe.jpg",
-            kicker: script.coverKicker,
-            title: script.coverTitle,
-            out: "cover-9x16.jpg",
-          },
-        };
-        await fs.writeFile(
-          path.join(epDir, "assemble_plan.json"),
-          JSON.stringify(plan, null, 2) + "\n",
-          "utf-8",
-        );
-
-        store.updateRenderJob(jobId, {
-          state: "assembling",
-          appendLog: "Assembling via Deepgram Nova-3 ASR, Chromium kinetic captions, & FFmpeg -14.5 LUFS master",
-        });
-        const assembled = await assembleEpisode(epDir, plan, cast.displayName);
-        finalAssemble = assembled;
-
-        const dur = assembled.durationSec;
-        if (
-          dur >= existing.minDurationSec &&
-          dur <= existing.maxDurationSec
-        ) {
           break;
         }
-        if (attempt === 1) {
-          const ratio = existing.targetDurationSec / Math.max(10, dur);
-          targetWords = Math.round(targetWords * Math.min(1.45, Math.max(0.7, ratio)));
+        if (attempt < 3) {
+          const measuredWps = actualWords / Math.max(8, estDur);
+          targetWords = Math.max(
+            75,
+            Math.min(210, Math.round(existing.targetDurationSec * measuredWps)),
+          );
           store.updateRenderJob(jobId, {
-            appendLog: `Duration ${dur}s outside ${existing.minDurationSec}-${existing.maxDurationSec}s window; recalibrating to ~${targetWords} words (attempt 2)`,
+            appendLog: `WAV duration ~${estDur}s (${actualWords} words, ${measuredWps.toFixed(2)} wps) outside ${existing.minDurationSec}-${existing.maxDurationSec}s window; recalibrating to ~${targetWords} words (attempt ${attempt + 1})`,
           });
         }
       }
 
-      if (!finalAssemble || !finalScript) {
-        throw new Error("Assembly did not produce an output");
+      if (!finalScript) {
+        throw new Error("Script generation did not produce an output");
       }
+
+      await fs.writeFile(
+        path.join(epDir, "script.json"),
+        JSON.stringify(
+          {
+            deliverableId: existing.id,
+            version: nextVersion,
+            slug: epSlug,
+            quoteId: acceptedQuote.id,
+            title: existing.title,
+            outfit,
+            brollUrl,
+            revisionNotes: effectiveRevisionNotes,
+            evidence: evidence
+              ? {
+                  url: evidence.url,
+                  pageTitle: evidence.pageTitle,
+                  sections: evidence.sections.map((s) => s.filename),
+                  visibleHeadings: evidence.visibleHeadings,
+                }
+              : null,
+            ...finalScript,
+          },
+          null,
+          2,
+        ) + "\n",
+        "utf-8",
+      );
+
+      // Render REAL consumer-facing editorial visuals (ZERO storyboard boxes!)
+      const portraitPositions = ["16%", "20%", "14%"];
+      const portraitZooms = [1.0, 1.07, 1.03];
+      let portraitIdx = 0;
+      let proofIdx = 0;
+      const clipFiles: string[] = [];
+
+      for (let i = 0; i < finalScript.beats.length; i++) {
+        const beat = finalScript.beats[i];
+        const idx = String(i + 1).padStart(2, "0");
+        const framePng = path.join(framesDir, `frame-${idx}.png`);
+        const wavPath = beatWavs[i];
+        const mp4Name = `clip-${idx}.mp4`;
+        const mp4Path = path.join(clipsDir, mp4Name);
+
+        if (beat.visualKind === "web_proof" && evidence && evidence.sections.length > 0) {
+          const sec = evidence.sections[proofIdx % evidence.sections.length];
+          proofIdx++;
+          await fs.copyFile(sec.path, framePng);
+        } else {
+          await renderEditorialPortraitFrame({
+            outPngPath: framePng,
+            photoPath: heroStill,
+            objectPositionY: portraitPositions[portraitIdx % portraitPositions.length],
+            zoomScale: portraitZooms[portraitIdx % portraitZooms.length],
+          });
+          portraitIdx++;
+        }
+
+        await buildScratchClipFromAudio(framePng, wavPath, mp4Path);
+        clipFiles.push(mp4Name);
+        store.updateRenderJob(jobId, {
+          appendLog: `Beat ${i + 1}/${finalScript.beats.length} (${beat.visualKind}) rendered`,
+        });
+      }
+
+      // Cross-seam B-roll overlays using real captured webpage sections
+      const brollPlans: AssemblePlan["broll"] = [];
+      if (evidence && evidence.sections.length > 0) {
+        brollPlans.push({
+          file: evidence.sections[0].filename,
+          bridge_seam: 1,
+          pre_seam: 0.9,
+          duration: 3.6,
+          zoom: "in",
+        });
+        if (evidence.sections.length >= 2 && clipFiles.length >= 4) {
+          brollPlans.push({
+            file: evidence.sections[evidence.sections.length - 1].filename,
+            bridge_seam: 2,
+            pre_seam: 0.8,
+            duration: 3.6,
+            zoom: "out",
+          });
+        }
+      }
+
+      const plan: AssemblePlan = {
+        clips: clipFiles,
+        broll: brollPlans,
+        ambient_db: -36.0,
+        caption_y: 1220,
+        replacements: [],
+        cover: {
+          frame: "frames/hero-wardrobe.jpg",
+          kicker: finalScript.coverKicker,
+          title: finalScript.coverTitle,
+          out: "cover-9x16.jpg",
+        },
+      };
+      await fs.writeFile(
+        path.join(epDir, "assemble_plan.json"),
+        JSON.stringify(plan, null, 2) + "\n",
+        "utf-8",
+      );
+
+      store.updateRenderJob(jobId, {
+        state: "assembling",
+        appendLog: "Assembling via Deepgram Nova-3 ASR, Chromium kinetic captions, & FFmpeg -14.5 LUFS master",
+      });
+      const finalAssemble = await assembleEpisode(epDir, plan, cast.displayName);
 
       // STAGE 3: Mandatory Final-Frame Vision QA + Audio + Duration Gate
       store.updateRenderJob(jobId, {
