@@ -920,13 +920,13 @@ export async function assembleEpisode(
       ]);
     }
 
-    // 2-pass broadcast loudnorm (-14.5 LUFS, TP <= -1.8 dBTP headroom so AAC stays <= -1.0 dBTP)
+    // 2-pass broadcast loudnorm (-14.5 LUFS, TP <= -2.2 dBTP + brickwall limiter so AAC stays safely <= -1.0 dBTP)
     const pass1 = await runProc("ffmpeg", [
       "-y",
       "-i",
       audioPreNorm,
       "-af",
-      "loudnorm=I=-14.5:TP=-1.8:LRA=9:print_format=json",
+      "loudnorm=I=-14.5:TP=-2.2:LRA=9:print_format=json",
       "-f",
       "null",
       "-",
@@ -936,7 +936,7 @@ export async function assembleEpisode(
       throw new Error("Failed to parse ffmpeg loudnorm pass 1 stats");
     }
     const stats = JSON.parse(statsMatch[0]) as Record<string, string>;
-    const af = `loudnorm=I=-14.5:TP=-1.8:LRA=9:linear=true:measured_I=${stats.input_i}:measured_TP=${stats.input_tp}:measured_LRA=${stats.input_lra}:measured_thresh=${stats.input_thresh}:offset=${stats.target_offset}`;
+    const af = `loudnorm=I=-14.5:TP=-2.2:LRA=9:linear=true:measured_I=${stats.input_i}:measured_TP=${stats.input_tp}:measured_LRA=${stats.input_lra}:measured_thresh=${stats.input_thresh}:offset=${stats.target_offset},alimiter=limit=0.77:attack=1:release=40:level=disabled`;
 
     const finalMp4 = path.join(epDir, "final.mp4");
     await execOrThrow("ffmpeg", [
