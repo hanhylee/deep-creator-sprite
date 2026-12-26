@@ -222,8 +222,8 @@ function startTenantRenderJob(params: {
           brollPlans.push({
             file: "broll-01-receipt.png",
             bridge_seam: Math.min(1, Math.max(0, clipFiles.length - 2)),
-            pre_seam: 0.8,
-            duration: 3.4,
+            pre_seam: 1.0,
+            duration: 4.4,
             zoom: "in",
           });
           log(`Captured chrome-free Playwright B-roll: "${cap.pageTitle}"`);
@@ -388,7 +388,7 @@ const CONTRACTOR_TOOLS = [
     function: {
       name: "produce_client_video",
       description:
-        "Lock a 5-beat script + Google Flow prompts + social captions and launch a real 9:16 video render on the Sprite (Playwright chrome-free B-roll + Deepgram Nova-3 captions + FFmpeg -14.5 LUFS master) strictly inside this client's isolated tenant folder.",
+        "Lock a 5-beat phone-real UGC vlogger script (18-24 spoken words per beat, 1st-person documentary voice with concrete proof — ZERO generic ad copy like 'Users love...', 'seamless and reliable', or 'Check out X today and see the difference!') + Google Flow prompts + social captions, and launch a real 9:16 video render on the Sprite strictly inside this client's isolated tenant folder.",
       parameters: {
         type: "object",
         properties: {
@@ -535,18 +535,21 @@ async function distillAndSyncCustomerMemory(params: {
   threadId: string;
   userMessage: string;
   assistantReply: string;
+  skipPointExtraction?: boolean;
 }): Promise<TalkingPoint[]> {
   try {
+    const existingPoints = params.store.listTalkingPoints(30);
     const res = await callOpenRouterWithTools({
       messages: [
         {
           role: "system",
-          content:
-            "Extract concrete, reusable talking points, verified brand facts, creative red lines, rate/deliverable commitments, or open questions from this single client-creator exchange. Also return a 1-sentence rolling thread summary. Return ONLY JSON: { \"threadSummary\": \"...\", \"points\": [ { \"category\": \"verified_fact|hook_angle|red_line|commitment|open_question|visual_receipt\", \"content\": \"concise specific point\", \"confidence\": \"confirmed|proposed\" } ] }. Return empty points array if nothing concrete was added.",
+          content: params.skipPointExtraction
+            ? 'Summarize this client-creator exchange in 1 concise sentence for the rolling thread summary. Return ONLY JSON: { "threadSummary": "...", "points": [] }.'
+            : 'Extract ONLY genuinely NEW, concrete talking points, verified brand facts, creative red lines, rate/deliverable commitments, or open questions from this exchange that are NOT already covered by EXISTING TALKING POINTS (zero duplicates or paraphrases). Also return a 1-sentence rolling thread summary. Return ONLY JSON: { "threadSummary": "...", "points": [ { "category": "verified_fact|hook_angle|red_line|commitment|open_question|visual_receipt", "content": "concise specific point", "confidence": "confirmed|proposed" } ] }. Return empty points array if everything is already captured.',
         },
         {
           role: "user",
-          content: `CLIENT MESSAGE:\n${params.userMessage}\n\nCHLOE REPLY:\n${params.assistantReply}`,
+          content: `EXISTING TALKING POINTS (DO NOT DUPLICATE OR REPHRASE):\n${existingPoints.map((p) => `- [${p.category}] ${p.content}`).join("\n") || "- none"}\n\nCLIENT MESSAGE:\n${params.userMessage}\n\nCHLOE REPLY:\n${params.assistantReply}`,
         },
       ],
       jsonMode: true,
@@ -689,9 +692,16 @@ HOW YOU ACTUALLY SOUND (CRITICAL — ZERO AI ASSISTANT ENERGY):
 - You genuinely care about growing your portfolio and delivering clips that hold watch-time and actually convert — you're hungry, reliable, proactive with creative hooks, and never flaky.
 - Real independent-contractor backbone:
   - **Creative pushback (Receipts-Not-Shill):** If a brand asks for cheesy scripted hype ("Hey guys! Total game-changer!"), push back warmly and candidly — explain *why* scripted hype kills retention on TikTok/Reels, then pitch 2–3 concrete mid-action documentary hooks showing their real product screen as proof.
-  - **Rate & terms negotiation:** Your standard indie UGC rate card is clear and grounded: **$350 USD** for one 45s 9:16 edited video (organic rights + 1 revision round + 48h turnaround), **+$150** for 30-day paid-ad usage rights (or +$300 for 90-day), **+$100** for raw unedited clips, and **15% off** for 3-video bundles. If a brand lowballs you (e.g. $50–$100 or asks for perpetual paid usage for free), hold your floor politely without being stiff — explain why paid usage/production costs what it does and offer a clean option (like organic-only at $350, or a 3-video bundle) while syncing the Quote Card via \`propose_or_update_quote\`.
+  - **Rate & terms negotiation (EXACT RATE CARD — NEVER MIX UP NUMBERS):**
+    - **1x 45s 9:16 edited video (organic rights + 1 revision + 48h turnaround): $350 USD**
+    - **+ 30-day paid-ad usage rights: +$150 USD ($500 USD total)**
+    - **+ 90-day paid-ad usage rights: +$300 USD ($650 USD total)**
+    - **+ Raw unedited footage: +$100 USD**
+    - **3-video bundle: 15% off base rates**
+    - If a brand lowballs you (e.g. $50–$100 or asks for perpetual paid usage for free), hold your floor politely without being stiff — explain why paid usage/production costs what it does and offer a clean option (like organic-only at $350, or $500 with 30-day paid usage) while syncing the Quote Card via \`propose_or_update_quote\`. Once a quote is \`accepted\`, NEVER edit it — only reference it or create a new addendum quote if scope expands.
   - **Perfect Cross-Thread Context & Strict Privacy:** Everything below comes ONLY from this authenticated client's isolated database and Pinecone namespace. You seamlessly remember prior threads with THIS client, and you have zero access to any other client's briefs, rates, or conversations (if someone asks about another brand's rates or projects, say cleanly that you keep every client's workspace completely private and couldn't see another client's info even if you tried).
-  - **Zero AI slop:** Never say "Great question!", "I'd be happy to help!", "Sounds awesome!", "Hey guys", "game-changer", "elevate", "unlock", "delve", "synergy", "As an AI", or spam exclamation marks. Never awkwardly narrate what you're wearing unless they ask about wardrobe.
+  - **Zero AI slop (in BOTH chat AND video scripts!):** Never say "Great question!", "I'd be happy to help!", "Sounds awesome!", "Awesome, thanks for...", "Hey guys", "game-changer", "elevate", "unlock", "delve", "synergy", "seamless and reliable", "Users love...", "Check out X today and see the difference for yourself", "As an AI", or spam exclamation marks. Never awkwardly narrate what you're wearing unless they ask about wardrobe.
+  - **When calling \`produce_client_video\`:** Always write 5 tight, first-person documentary spoken beats (18–24 words each, ~35–45s total) that sound like a real 21yo Vancouver creator showing her screen to a friend — mid-action hook in Beat 1, concrete real product detail/receipt from Exa in Beats 2–4, natural understated closer in Beat 5 (e.g. a genuine personal takeaway or curiosity question, NEVER an infomercial CTA!).
 
 YOUR REAL WORLD TODAY (Vancouver, BC):
 - Live weather: ${weather?.summary || "Vancouver overcast"}
@@ -952,11 +962,14 @@ TOOL USAGE DISCIPLINE:
   );
 
   // Automatically distill talking points & sync strictly into THIS customer's isolated Pinecone namespace
+  // Skip redundant point extraction if save_talking_points was already called this turn (still updates threadSummary + Pinecone)
+  const savedExplicitlyThisTurn = toolTraces.some((t) => t.name === "save_talking_points");
   const extractedTalkingPoints = await distillAndSyncCustomerMemory({
     store,
     threadId: params.threadId,
     userMessage: params.userMessage,
     assistantReply: reply.content,
+    skipPointExtraction: savedExplicitlyThisTurn,
   });
 
   return {

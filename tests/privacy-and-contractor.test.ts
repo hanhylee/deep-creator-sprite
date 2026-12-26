@@ -305,13 +305,37 @@ describe("Deterministic Multi-Tenant Privacy & Auth Isolation", () => {
     expect(acc.status).toBe(200);
     expect((acc.json.quote as Record<string, string>).status).toBe("accepted");
 
-    // Accepted is terminal: accepted -> declined MUST fail with 409
+    // Accepted is terminal: accepted -> declined MUST fail with 409, and mutating an accepted quote throws
     const illegalQuote = await reqJson(`/api/tenant/quotes/${quoteIdA}/status`, {
       method: "POST",
       token: tokenA,
       body: { status: "declined" },
     });
     expect(illegalQuote.status).toBe(409);
+
+    const storeA = openCustomerStore({
+      role: "customer",
+      customerId: customerIdA,
+      email: "alpha@brand-a.test",
+      brandName: "Alpha Corp",
+    });
+    expect(() =>
+      storeA.upsertQuote({
+        id: quoteIdA,
+        threadId: threadIdA,
+        title: "Tampered",
+        deliverablesSummary: "Tampered",
+        baseRateUsd: 1,
+      }),
+    ).toThrow("already accepted and locked");
+
+    // SSRF URL in PATCH /api/tenant/profile returns clean 400 Bad Request
+    const ssrfProfile = await reqJson("/api/tenant/profile", {
+      method: "PATCH",
+      token: tokenA,
+      body: { brandUrl: "http://sprite.internal/v1/gateway/list" },
+    });
+    expect(ssrfProfile.status).toBe(400);
 
     // Deliverable in_review -> approved is valid; approved -> revision_requested MUST fail with 409
     const appDel = await reqJson(`/api/tenant/deliverables/${deliverableIdA}/status`, {

@@ -267,7 +267,11 @@ export async function handleRequest(req: Request): Promise<Response> {
         brandUrl?: string;
       };
       if (body.brandUrl?.trim()) {
-        await assertSafePublicUrl(body.brandUrl.trim());
+        try {
+          await assertSafePublicUrl(body.brandUrl.trim());
+        } catch (err) {
+          return json({ error: err instanceof Error ? err.message : String(err) }, 400);
+        }
       }
       try {
         const { account, token } = await registerCustomer({
@@ -454,7 +458,11 @@ export async function handleRequest(req: Request): Promise<Response> {
           ndaLevel?: "standard" | "strict_confidential";
         };
         if (body.brandUrl?.trim()) {
-          await assertSafePublicUrl(body.brandUrl.trim());
+          try {
+            await assertSafePublicUrl(body.brandUrl.trim());
+          } catch (err) {
+            return json({ error: err instanceof Error ? err.message : String(err) }, 400);
+          }
         }
         const updated = store.updateBrandProfile({
           brandName: body.brandName?.trim() || undefined,

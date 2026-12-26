@@ -564,6 +564,11 @@ export class CustomerStore {
     const existing = this.listQuotes().find((q) => q.id === id);
 
     if (existing) {
+      if (existing.status === "accepted") {
+        throw new Error(
+          `Quote ${id} is already accepted and locked — create a new addendum quote instead of modifying an accepted quote.`,
+        );
+      }
       const nextStatus = params.status ?? existing.status;
       if (
         nextStatus !== existing.status &&
