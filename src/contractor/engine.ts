@@ -78,6 +78,17 @@ function slugify(input: string): string {
   return `${d}-${base || "cut"}`;
 }
 
+export function resolveEffectiveOutfit(
+  stylingNotes: string | undefined,
+  weatherOutfit: string,
+): string {
+  const clean = (stylingNotes || "").trim();
+  if (clean.length > 0) {
+    return `Client styling: ${clean}`;
+  }
+  return weatherOutfit;
+}
+
 function versionedSlug(baseSlug: string, version: number): string {
   const clean = baseSlug.replace(/-v\d+$/, "");
   return `${clean}-v${version}`;
@@ -680,7 +691,8 @@ export async function startDeliverableProduction(params: {
         cast.bible.longitude,
       ).catch(() => null)
     : null;
-  const outfit = pickOutfitForWeather(cast, weather);
+  const weatherOutfit = pickOutfitForWeather(cast, weather);
+  const outfit = resolveEffectiveOutfit(existing.brief?.stylingNotes, weatherOutfit);
 
   const job = store.createRenderJob({
     id: jobId,
@@ -742,7 +754,15 @@ export async function startDeliverableProduction(params: {
         ]
           .filter(Boolean)
           .join("\n"),
-      }).catch(() => null);
+        onError: (detail) => {
+          store.updateRenderJob(jobId, { appendLog: `Nosta Flow warning: ${detail}` });
+        },
+      }).catch((err) => {
+        store.updateRenderJob(jobId, {
+          appendLog: `Nosta Flow warning: ${err instanceof Error ? err.message : String(err)}`,
+        });
+        return null;
+      });
       if (nostaFlow) {
         store.updateRenderJob(jobId, {
           appendLog: `Nosta Flow bound: ${nostaFlow.flowId} (${nostaFlow.flowUrl})`,
@@ -1077,7 +1097,15 @@ export async function startDeliverableProduction(params: {
           outfit,
           brollUrl,
           transcript: finalAssemble.transcript,
-        }).catch(() => null);
+          onError: (detail) => {
+            store.updateRenderJob(jobId, { appendLog: `Nosta Artifact warning: ${detail}` });
+          },
+        }).catch((err) => {
+          store.updateRenderJob(jobId, {
+            appendLog: `Nosta Artifact warning: ${err instanceof Error ? err.message : String(err)}`,
+          });
+          return null;
+        });
         nostaArtifactUrl = pub?.artifactUrl;
         nostaSteps.push({
           id: "customer_approval",

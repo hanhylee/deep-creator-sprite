@@ -177,6 +177,19 @@ export async function callNostaToolkit<T = Record<string, unknown>>(
   }
 }
 
+export function formatNostaFlowName(
+  brandName: string,
+  title: string,
+  version: number,
+  maxLen = 80,
+): string {
+  const suffix = ` (v${version})`;
+  const base = `${brandName.trim()} — ${title.trim()}`.replace(/\s+/g, " ").trim();
+  const budget = Math.max(12, maxLen - suffix.length);
+  if (base.length <= budget) return `${base}${suffix}`;
+  return `${base.slice(0, budget - 1).trimEnd()}…${suffix}`;
+}
+
 export async function startNostaProductionFlow(params: {
   deliverableId: string;
   version: number;
@@ -185,8 +198,10 @@ export async function startNostaProductionFlow(params: {
   customerId: string;
   episodeSlug: string;
   briefSummary: string;
+  onError?: (detail: string) => void;
 }): Promise<{ flowId: string; flowUrl: string } | null> {
   const safeId = `fl_ugc_${params.deliverableId.replace(/[^a-zA-Z0-9]/g, "").slice(0, 14)}_v${params.version}`;
+  const flowName = formatNostaFlowName(params.brandName, params.title, params.version, 80);
   const res = await callNostaToolkit<{ flow?: { id?: string } }>(
     "flows",
     "create",
@@ -196,7 +211,7 @@ export async function startNostaProductionFlow(params: {
       body: {
         mode: "local",
         id: safeId,
-        name: `${params.brandName} — ${params.title} (v${params.version})`.slice(0, 120),
+        name: flowName,
         workspace: "creator-studio",
         ticket: params.episodeSlug.slice(0, 80),
         endState: `Deliver verified 9:16 editorial cut v${params.version} passing -14.5 LUFS audio and multimodal Vision QA.`,
@@ -215,7 +230,14 @@ export async function startNostaProductionFlow(params: {
       },
     },
   );
-  if (!res.ok) return null;
+  if (!res.ok) {
+    if (res.error !== "nosta_connector_not_attached") {
+      const detail = `flows/create failed (${res.status}): ${res.error}`;
+      console.warn(`[nosta] ${detail}`);
+      params.onError?.(detail);
+    }
+    return null;
+  }
   const flowId = res.data?.flow?.id || safeId;
   return {
     flowId,
@@ -399,6 +421,7 @@ export async function publishNostaDeliverableArtifact(params: {
   outfit: string;
   brollUrl: string;
   transcript: string;
+  onError?: (detail: string) => void;
 }): Promise<{ artifactUrl: string } | null> {
   const conn = await findNostaConnector();
   if (!conn) return null;
@@ -448,14 +471,19 @@ export async function publishNostaDeliverableArtifact(params: {
       typeKey: "flow_page",
       ticket,
       name: `deliverable-v${params.version}`,
-      title: `${params.brandName} — ${params.title} (v${params.version})`.slice(0, 120),
+      title: formatNostaFlowName(params.brandName, params.title, params.version, 80),
       stepId: "vision_qa",
       slot: "ship",
       flowId: params.flowId,
       html,
     },
   });
-  if (!pub.ok) return null;
+  if (!pub.ok) {
+    const detail = `artifacts/publish failed (${pub.status}): ${pub.error}`;
+    console.warn(`[nosta] ${detail}`);
+    params.onError?.(detail);
+    return null;
+  }
   const artId = pub.data?.artifact?.id;
   const artifactUrl =
     pub.data?.artifactUrl ||

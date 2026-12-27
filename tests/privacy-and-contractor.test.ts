@@ -672,7 +672,22 @@ describe("Deterministic Multi-Tenant Privacy, Contractor Lifecycle & Recovery", 
       loadCreatorNostaSkills,
       buildDeliverableArtifactHtml,
       startNostaProductionFlow,
+      formatNostaFlowName,
     } = await import("../src/connectors/nosta.ts");
+    const { resolveEffectiveOutfit } = await import("../src/contractor/engine.ts");
+    const longFlowName = formatNostaFlowName(
+      "Beacon Dev",
+      "Fly.io Connectors — Zero-Credential Agent API Access (45s 9:16)",
+      1,
+    );
+    expect(longFlowName.length).toBeLessThanOrEqual(80);
+    expect(longFlowName.endsWith("(v1)")).toBe(true);
+    expect(
+      resolveEffectiveOutfit("Smart-casual blazer indoors", "Rainy / Drizzle (Rain Shell)"),
+    ).toBe("Client styling: Smart-casual blazer indoors");
+    expect(resolveEffectiveOutfit("", "Rainy / Drizzle (Rain Shell)")).toBe(
+      "Rainy / Drizzle (Rain Shell)",
+    );
     const skills = await loadCreatorNostaSkills();
     expect(skills.map((s) => s.id)).toEqual([
       "creator-negotiation",
