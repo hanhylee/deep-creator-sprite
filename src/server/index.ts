@@ -22,7 +22,16 @@ import {
   listRoutines,
   toggleRoutine,
 } from "../agent/routines.ts";
+import {
+  getActiveBrainDriver,
+  getAntigravityStatus,
+  setActiveBrainDriver,
+} from "../connectors/antigravity.ts";
 import { getConnectorSummary } from "../connectors/gateway.ts";
+import {
+  checkNostaConnector,
+  syncNostaProductionFlow,
+} from "../connectors/nosta.ts";
 import {
   checkBufferConnector,
   checkContextDevConnector,
@@ -38,11 +47,17 @@ import { queryEpisodeMemory } from "../connectors/services.ts";
 import { handleMcpRequest } from "../mcp/server.ts";
 import { runProc } from "../media/assembler.ts";
 import {
+  resolveProductionConfig,
+  type PartialProductionConfig,
+} from "../media/pipeline.ts";
+import {
   CAST_ROOT,
   fetchCityWeather,
+  getActivePersonaId,
   listPersonas,
   loadCastProfile,
   pickOutfitForWeather,
+  setActivePersonaId,
   regenerateProfileCard,
   saveCastProfile,
   type StructuredCastBible,
@@ -181,9 +196,23 @@ export async function handleRequest(req: Request): Promise<Response> {
         via: "context-public" as const,
         detail: "unavailable",
       }));
+      const activePersonaId = await getActivePersonaId();
+      const [brainDriver, antigravity, nosta, productionConfig] = await Promise.all([
+        getActiveBrainDriver(),
+        getAntigravityStatus(),
+        checkNostaConnector(),
+        resolveProductionConfig({ castDir: path.join(CAST_ROOT, activePersonaId) }),
+      ]);
       return json({
         status: "ok",
-        service: "chloe-park-contractor-sprite",
+        service: "deep-creator-sprite",
+        activePersonaId,
+        brain: {
+          driver: brainDriver,
+          antigravity,
+        },
+        nosta,
+        productionConfig,
         zeroSecretsOnSprite: true,
         deterministicTenantIsolation: true,
         isolationModel: {
@@ -202,8 +231,54 @@ export async function handleRequest(req: Request): Promise<Response> {
     }
 
     // -----------------------------------------------------------------------
-    // 2. PUBLIC READ-ONLY CHLOE PARK PORTFOLIO & ORGANIC ACTIVITY
+    // 2. PUBLIC READ-ONLY CREATOR PORTFOLIO & ORGANIC ACTIVITY
     // -----------------------------------------------------------------------
+    if (pathname === "/api/creator/active" && req.method === "GET") {
+      const activePersonaId = await getActivePersonaId();
+      const cast = await loadCastProfile(activePersonaId);
+      const weather = cast.bible
+        ? await fetchCityWeather(
+            cast.bible.city,
+            cast.bible.latitude,
+            cast.bible.longitude,
+          ).catch(() => null)
+        : null;
+      return json({
+        activePersonaId,
+        id: cast.id,
+        displayName: cast.displayName,
+        hasAvatar: cast.hasAvatar,
+        hasProfileCard: cast.hasProfileCard,
+        bible: cast.bible,
+        voiceProfile: cast.voiceProfile,
+        weather,
+        recommendedOutfit: pickOutfitForWeather(cast, weather),
+      });
+    }
+
+    if (pathname === "/api/creator/active" && req.method === "POST") {
+      if (!(await authenticateOwner(req))) {
+        return json({ error: "Owner token required" }, 403);
+      }
+      const body = (await req.json().catch(() => ({}))) as { personaId?: string };
+      if (!body.personaId) return json({ error: "personaId is required" }, 400);
+      const activePersonaId = await setActivePersonaId(safeSegment(body.personaId));
+      return json({ ok: true, activePersonaId });
+    }
+
+    if (pathname === "/api/brain/driver" && req.method === "POST") {
+      if (!(await authenticateOwner(req))) {
+        return json({ error: "Owner token required" }, 403);
+      }
+      const body = (await req.json().catch(() => ({}))) as { driver?: string };
+      if (body.driver !== "antigravity" && body.driver !== "openrouter") {
+        return json({ error: "driver must be 'antigravity' or 'openrouter'" }, 400);
+      }
+      const driver = await setActiveBrainDriver(body.driver);
+      const antigravity = await getAntigravityStatus();
+      return json({ ok: true, driver, antigravity });
+    }
+
     if (pathname === "/api/cast" && req.method === "GET") {
       const ids = await listPersonas();
       const profiles = await Promise.all(ids.map((id) => loadCastProfile(id)));
@@ -676,6 +751,28 @@ export async function handleRequest(req: Request): Promise<Response> {
           const deliverable = store.transitionDeliverableStatus(did, body.status, {
             revisionNotes: body.revisionNotes,
           });
+          if (deliverable.status === "approved") {
+            const nostaMeta = deliverable.evidence?.nosta as
+              | { flowId?: string }
+              | undefined;
+            if (nostaMeta?.flowId) {
+              void syncNostaProductionFlow({
+                flowId: nostaMeta.flowId,
+                status: "complete",
+                steps: [
+                  {
+                    id: "customer_approval",
+                    name: "Client Cut Review & Approval",
+                    kind: "approval",
+                    status: "complete",
+                    actor: auth.email,
+                    summary: `Approved cut v${deliverable.version} by ${auth.email}`,
+                    output: `Deliverable ${deliverable.id} approved`,
+                  },
+                ],
+              });
+            }
+          }
           if (store.getThread(deliverable.threadId)) {
             const label =
               deliverable.status === "brief_locked"
@@ -709,12 +806,14 @@ export async function handleRequest(req: Request): Promise<Response> {
         const did = safeSegment(delProdMatch[1]);
         const body = (await req.json().catch(() => ({}))) as {
           revisionNotes?: string;
+          productionConfig?: PartialProductionConfig;
         };
         try {
           const started = await startDeliverableProduction({
             auth,
             deliverableId: did,
             revisionNotesOverride: body.revisionNotes,
+            productionConfig: body.productionConfig,
           });
           if (store.getThread(started.deliverable.threadId)) {
             store.appendMessage({
@@ -790,7 +889,7 @@ export async function handleRequest(req: Request): Promise<Response> {
         topicQuery?: string;
       };
       const entry = await runAutonomousHeartbeat({
-        personaId: body.personaId ? safeSegment(body.personaId) : "chloe-park",
+        personaId: body.personaId ? safeSegment(body.personaId) : await getActivePersonaId(),
         brandName: body.brandName,
         topicQuery: body.topicQuery,
       });
@@ -850,7 +949,7 @@ export async function handleRequest(req: Request): Promise<Response> {
         prompt?: string;
       };
       const r = await createRoutine({
-        personaId: safeSegment(body.personaId || "chloe-park"),
+        personaId: safeSegment(body.personaId || (await getActivePersonaId())),
         name: body.name?.trim() || "Daily Weather + Research",
         schedule: body.schedule?.trim() || "0 15 * * *",
         prompt: body.prompt?.trim() || "Check live weather and local trends via Context.dev",
@@ -873,6 +972,88 @@ export async function handleRequest(req: Request): Promise<Response> {
         return json({ error: "Owner token required" }, 403);
       }
       return json({ ok: await deleteRoutine(safeSegment(rtnMatch[1])) });
+    }
+
+    if (pathname === "/api/owner/production-config" && req.method === "GET") {
+      if (!(await authenticateOwner(req))) {
+        return json({ error: "Owner token required" }, 403);
+      }
+      const activePersonaId = await getActivePersonaId();
+      const productionConfig = await resolveProductionConfig({
+        castDir: path.join(CAST_ROOT, activePersonaId),
+      });
+      return json({ activePersonaId, productionConfig });
+    }
+
+    const ownerClipMatch = pathname.match(
+      /^\/api\/owner\/tenants\/([^/]+)\/deliverables\/([^/]+)\/clips$/,
+    );
+    if (ownerClipMatch && req.method === "POST") {
+      if (!(await authenticateOwner(req))) {
+        return json({ error: "Owner token required" }, 403);
+      }
+      const cid = safeSegment(ownerClipMatch[1]);
+      const did = safeSegment(ownerClipMatch[2]);
+      const filename = safeSegment(url.searchParams.get("filename") || "clip-01.mp4");
+      if (!/^[a-zA-Z0-9._-]+\.mp4$/i.test(filename)) {
+        return json({ error: "filename must end with .mp4" }, 400);
+      }
+      const ownerAuth = {
+        customerId: cid,
+        email: "owner@studio.local",
+        brandName: cid,
+        role: "customer" as const,
+        jti: "owner_clip_upload",
+      };
+      const store = openCustomerStore(ownerAuth);
+      const del = store.getDeliverable(did);
+      if (!del) return json({ error: "Deliverable not found" }, 404);
+      const targetVersion =
+        del.status === "revision_requested" && !del.lastError ? del.version + 1 : del.version;
+      const epSlug = `${del.episodeSlug.replace(/-v\d+$/, "")}-v${targetVersion}`;
+      const clipsDir = path.join(getTenantMediaDir(cid), epSlug, "clips");
+      await fs.mkdir(clipsDir, { recursive: true, mode: 0o700 });
+      const bytes = new Uint8Array(await req.arrayBuffer());
+      if (bytes.byteLength === 0) return json({ error: "Empty MP4 body" }, 400);
+      const outPath = path.join(clipsDir, filename);
+      await fs.writeFile(outPath, bytes);
+      return json({ ok: true, episodeSlug: epSlug, filename, bytes: bytes.byteLength }, 201);
+    }
+
+    const ownerAssembleMatch = pathname.match(
+      /^\/api\/owner\/tenants\/([^/]+)\/deliverables\/([^/]+)\/assemble$/,
+    );
+    if (ownerAssembleMatch && req.method === "POST") {
+      if (!(await authenticateOwner(req))) {
+        return json({ error: "Owner token required" }, 403);
+      }
+      const cid = safeSegment(ownerAssembleMatch[1]);
+      const did = safeSegment(ownerAssembleMatch[2]);
+      const body = (await req.json().catch(() => ({}))) as {
+        productionConfig?: PartialProductionConfig;
+        revisionNotes?: string;
+      };
+      const ownerAuth = {
+        customerId: cid,
+        email: "owner@studio.local",
+        brandName: cid,
+        role: "customer" as const,
+        jti: "owner_assemble",
+      };
+      try {
+        const started = await startDeliverableProduction({
+          auth: ownerAuth,
+          deliverableId: did,
+          revisionNotesOverride: body.revisionNotes,
+          productionConfig: body.productionConfig ?? {
+            aRoll: { provider: "external_clips" },
+          },
+        });
+        return json({ ok: true, ...started }, 202);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        return json({ error: msg }, msg.includes("not found") ? 404 : 409);
+      }
     }
 
     if (pathname === "/api/checkpoints" && req.method === "GET") {
@@ -912,6 +1093,6 @@ export function startServer(port = PORT) {
 if (import.meta.main) {
   const server = startServer(PORT);
   console.log(
-    `chloe-park-contractor-sprite listening on http://${server.hostname}:${server.port}`,
+    `deep-creator-sprite listening on http://${server.hostname}:${server.port}`,
   );
 }

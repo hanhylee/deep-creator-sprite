@@ -11,6 +11,7 @@ import {
 } from "../contractor/engine.ts";
 import {
   fetchCityWeather,
+  getActivePersonaId,
   listPersonas,
   loadCastProfile,
   pickOutfitForWeather,
@@ -31,8 +32,8 @@ interface JsonRpcRequest {
  * Authenticated Multi-Tenant Streamable HTTP MCP Endpoint (`POST /mcp`).
  *
  * Security boundary:
- * - Public (unauthenticated): ONLY `get_creator_profile` (Chloe Park's public Cast Bible,
- *   live Vancouver weather, standard indie UGC rate card).
+ * - Public (unauthenticated): ONLY `get_creator_profile` (the active creator's public Cast Bible,
+ *   live local weather, standard indie UGC rate card).
  * - Authenticated Customer (`Authorization: Bearer <customer-token>` or session cookie):
  *   Strictly scoped to THAT customer's isolated `CustomerStore` (`state.sqlite` + `cust:<id>`).
  * - Authenticated Owner (`X-Owner-Token: <owner-token>`):
@@ -42,7 +43,7 @@ const MCP_TOOLS = [
   {
     name: "get_creator_profile",
     description:
-      "Public read-only portfolio: inspect Chloe Park's Cast Bible, live Vancouver weather, today's weather-matched outfit, and standard indie UGC contractor rate card.",
+      "Public read-only portfolio: inspect the active creator's Cast Bible, live local weather, today's weather-matched outfit, and standard indie UGC contractor rate card.",
     inputSchema: { type: "object", properties: {} },
   },
   {
@@ -52,9 +53,9 @@ const MCP_TOOLS = [
     inputSchema: { type: "object", properties: {} },
   },
   {
-    name: "talk_to_chloe",
+    name: "talk_to_creator",
     description:
-      "[Requires Customer Auth] Start or continue a threaded discussion with Chloe Park (negotiate quotes, refine talking points, push back on scripts, or trigger a 9:16 video render) inside your isolated customer context layer.",
+      "[Requires Customer Auth] Start or continue a threaded discussion with the active UGC creator (negotiate quotes, refine talking points, push back on scripts, or trigger a 9:16 video render) inside your isolated customer context layer.",
     inputSchema: {
       type: "object",
       properties: {
@@ -107,7 +108,7 @@ const MCP_TOOLS = [
   },
   {
     name: "owner_run_heartbeat",
-    description: "[Requires Owner Auth] Run Chloe's organic Vancouver X heartbeat into the approval queue.",
+    description: "[Requires Owner Auth] Run the active creator's organic X heartbeat into the approval queue.",
     inputSchema: {
       type: "object",
       properties: { topicQuery: { type: "string" } },
@@ -135,7 +136,8 @@ async function callMcpTool(
   isOwner: boolean,
 ): Promise<unknown> {
   if (name === "get_creator_profile") {
-    const cast = await loadCastProfile("chloe-park");
+    const activeId = await getActivePersonaId();
+    const cast = await loadCastProfile(activeId);
     const weather = cast.bible
       ? await fetchCityWeather(
           cast.bible.city,
@@ -146,12 +148,12 @@ async function callMcpTool(
     return {
       id: cast.id,
       displayName: cast.displayName,
-      city: cast.bible?.city ?? "Vancouver, BC",
-      age: cast.bible?.age ?? 21,
+      city: cast.bible?.city ?? "Unknown",
+      age: cast.bible?.age ?? 25,
       niche: cast.bible?.niche,
       weather,
       recommendedOutfitToday: pickOutfitForWeather(cast, weather),
-      profileCardUrl: "/api/cast/chloe-park/file/profile-card.png",
+      profileCardUrl: `/api/cast/${cast.id}/file/profile-card.png`,
       rateCard: {
         base45sOrganicUsd: 350,
         paidUsage30dUsd: 150,
@@ -169,7 +171,7 @@ async function callMcpTool(
   // Customer-scoped tools
   if (
     name === "list_my_threads" ||
-    name === "talk_to_chloe" ||
+    name === "talk_to_creator" ||
     name === "get_my_context_layer" ||
     name === "get_my_render_job"
   ) {
@@ -219,7 +221,7 @@ async function callMcpTool(
       };
     }
 
-    if (name === "talk_to_chloe") {
+    if (name === "talk_to_creator") {
       const message = String(args.message || "").trim();
       if (!message) throw new Error("message is required");
       let threadId = args.threadId ? String(args.threadId) : "";
@@ -264,13 +266,13 @@ async function callMcpTool(
     }
     if (name === "owner_run_heartbeat") {
       return runAutonomousHeartbeat({
-        personaId: "chloe-park",
+        personaId: await getActivePersonaId(),
         topicQuery: args.topicQuery ? String(args.topicQuery) : undefined,
       });
     }
     if (name === "owner_schedule_routine") {
       return createRoutine({
-        personaId: "chloe-park",
+        personaId: await getActivePersonaId(),
         name: String(args.name),
         schedule: String(args.schedule),
         prompt: String(args.prompt),
@@ -285,7 +287,7 @@ export async function handleMcpRequest(req: Request): Promise<Response> {
   if (req.method === "GET") {
     return new Response(
       JSON.stringify({
-        name: "chloe-park-contractor-sprite",
+        name: "deep-creator-sprite",
         protocol: "mcp-streamable-http",
         protocolVersion: "2025-03-26",
         privacyModel: "deterministic-per-customer-sqlite-and-pinecone-namespace",
@@ -319,7 +321,7 @@ export async function handleMcpRequest(req: Request): Promise<Response> {
         result: {
           protocolVersion: "2025-03-26",
           capabilities: { tools: {} },
-          serverInfo: { name: "chloe-park-contractor-sprite", version: "1.0.0" },
+          serverInfo: { name: "deep-creator-sprite", version: "1.0.0" },
         },
       }),
       { headers: { "Content-Type": "application/json" } },

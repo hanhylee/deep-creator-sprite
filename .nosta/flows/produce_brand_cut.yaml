@@ -1,0 +1,24 @@
+name: produce_brand_cut
+description: End-to-end 9:16 brand UGC video production with fresh safety review, live webpage receipt capture, evidence-grounded scripting, FFmpeg loudness mastering, multimodal Vision QA, and customer approval.
+steps:
+  - id: safety_review
+    name: Independent Safety & Brand-Fit Review
+    kind: agent
+    role: review
+  - id: capture_web_evidence
+    name: Capture Chrome-Free Mobile Webpage Receipts
+    kind: command
+  - id: script_and_tts
+    name: Evidence-Grounded Script, Critic & Deepgram TTS
+    kind: agent
+    role: build
+  - id: assemble_master
+    name: Deepgram Nova-3 ASR, Kinetic Captions & -14.5 LUFS Master
+    kind: command
+  - id: vision_qa
+    name: Multimodal Final-Frame Vision QA & Audio Gate
+    kind: agent
+    role: review
+  - id: customer_approval
+    name: Client Cut Review & Approval
+    kind: approval

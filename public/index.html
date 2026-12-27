@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Chloe Park — Multi-Tenant UGC Creator &amp; Contractor on Fly.io Sprites</title>
+<title>Deep Creator Sprite — Multi-Tenant UGC Creator &amp; Contractor on Fly.io Sprites</title>
 <style>
   :root {
     --bg: #0a0d13;
@@ -267,10 +267,10 @@
 <header>
   <div class="brand">
     <button class="btn sm mob-only" id="openNavBtn" onclick="toggleDrawer('nav')" aria-label="Open threads and menu">Menu</button>
-    <img class="avatar-sm" src="/api/cast/chloe-park/file/avatar-orig.jpg" alt="Chloe Park" />
+    <img class="avatar-sm" id="headerAvatar" src="" alt="Creator avatar" style="display:none" />
     <div style="min-width:0">
-      <h1>Chloe Park · UGC Contractor</h1>
-      <div class="sub">Vancouver, BC · Fly.io Sprite · Zero-Secret Connectors · Isolated SQLite + Pinecone</div>
+      <h1 id="headerTitle">Creator Studio · UGC Contractor</h1>
+      <div class="sub" id="headerSub">Fly.io Sprite · Zero-Secret Connectors · Isolated SQLite + Pinecone</div>
     </div>
   </div>
   <div class="row" id="headerRight">
@@ -293,9 +293,9 @@
     </div>
 
     <div class="today-card">
-      <img id="todayImg" src="/api/cast/chloe-park/file/wardrobe/01-rainy-arcteryx.jpg" alt="Today's look" />
+      <img id="todayImg" src="" alt="Today's look" style="display:none" />
       <div class="today-meta">
-        <strong id="todayOutfit">Loading Vancouver look…</strong>
+        <strong id="todayOutfit">Loading today's look…</strong>
         <span id="todayWeather">Open-Meteo live…</span>
       </div>
     </div>
@@ -305,7 +305,7 @@
         <span>Contractor Threads</span><span class="pill" id="thrCount">0</span>
       </button>
       <button class="nav-btn" id="nav-cast" onclick="switchView('cast'); closeDrawers();">
-        <span>Chloe's Cast Bible</span><span class="pill">10 looks</span>
+        <span id="castNavLabel">Cast Bible</span><span class="pill" id="looksPill">Wardrobe</span>
       </button>
       <button class="nav-btn" id="nav-feed" onclick="switchView('feed'); closeDrawers();">
         <span>Organic X Feed</span><span class="pill" id="feedCount">0</span>
@@ -398,7 +398,7 @@
         </div>
 
         <div class="composer">
-          <textarea id="msgInput" rows="1" placeholder="Message Chloe as your brand… (Enter to send)" onkeydown="if(event.key==='Enter' && !event.shiftKey){ event.preventDefault(); sendMessage(); }"></textarea>
+          <textarea id="msgInput" rows="1" placeholder="Message your creator as your brand… (Enter to send)" onkeydown="if(event.key==='Enter' && !event.shiftKey){ event.preventDefault(); sendMessage(); }"></textarea>
           <button class="btn primary" id="sendBtn" onclick="sendMessage()">Send</button>
         </div>
       </div>
@@ -407,14 +407,14 @@
     <section class="view" id="view-cast">
       <div class="pad">
         <div class="row" style="justify-content:space-between">
-          <h2 style="font-size:17px;">Chloe Park — Locked Cast Bible &amp; Rate Card</h2>
+          <h2 id="castHeading" style="font-size:17px;">Locked Cast Bible &amp; Rate Card</h2>
           <div class="row">
             <span class="pill gold">$350 Organic · +$150 30d Paid · +$300 90d Paid · +$100 Raw</span>
-            <a class="btn sm" href="/api/cast/chloe-park/file/profile-card.png" target="_blank">Profile Card</a>
+            <a class="btn sm" id="profileCardLink" href="#" target="_blank" style="display:none">Profile Card</a>
           </div>
         </div>
-        <img src="/api/cast/chloe-park/file/profile-card.png" alt="Chloe Park Profile Card" style="width:100%; border-radius:12px; border:1px solid var(--border);" />
-        <div class="sec-lbl"><span>10 Real Vancouver Weather-Matched Outfits</span></div>
+        <img id="profileCardImg" src="" alt="Creator Profile Card" style="display:none; width:100%; border-radius:12px; border:1px solid var(--border);" />
+        <div class="sec-lbl"><span id="wardrobeHeading">Weather-Matched Outfits</span></div>
         <div class="wardrobe-grid" id="wardrobeGrid"></div>
       </div>
     </section>
@@ -422,7 +422,7 @@
     <section class="view" id="view-feed">
       <div class="pad">
         <div class="row" style="justify-content:space-between">
-          <h2 style="font-size:17px;">Autonomous Organic Vancouver Feed</h2>
+          <h2 style="font-size:17px;">Autonomous Organic Feed</h2>
           <span class="pill ok">Public · Zero Private Client Context</span>
         </div>
         <div id="feedList" style="display:flex; flex-direction:column; gap:10px;"></div>
@@ -700,8 +700,9 @@ async function sendMessage() {
   inp.value = '';
   btn.disabled = true;
 
+  const firstName = (state.cast?.displayName || 'Creator').split(' ')[0];
   state.messages.push({ id: 'pending_u', role: 'user', content: message, toolTraces: [], cards: [] });
-  state.messages.push({ id: 'pending_a', role: 'assistant', content: 'Chloe is checking your context layer & typing…', toolTraces: [], cards: [] });
+  state.messages.push({ id: 'pending_a', role: 'assistant', content: `${firstName} is checking your context layer & typing…`, toolTraces: [], cards: [] });
   renderChat();
 
   try {
@@ -909,8 +910,9 @@ async function pollJob(jobId) {
 function renderChat() {
   const scroll = document.getElementById('chatScroll');
   if (!state.messages.length) {
+    const firstName = (state.cast?.displayName || 'your creator').split(' ')[0];
     scroll.innerHTML = `<div class="empty-note" style="margin:auto;">
-      <strong style="color:var(--text); font-size:15px; display:block; margin-bottom:6px;">Start discussing your brief with Chloe</strong>
+      <strong style="color:var(--text); font-size:15px; display:block; margin-bottom:6px;">Start discussing your brief with ${esc(firstName)}</strong>
       Every message, quote, brief, and cut stays strictly inside <code>${esc(state.isolation?.customerId || '')}</code>.
     </div>`;
     return;
@@ -975,7 +977,7 @@ function renderInspector() {
           </div>
           <div>${esc(p.content)}</div>
         </div>
-      `).join('') : '<div class="empty-note">Chloe auto-extracts consolidated talking points after every turn.</div>'}
+      `).join('') : '<div class="empty-note">Consolidated talking points are auto-extracted after every turn.</div>'}
     `;
   } else if (state.inspTab === 'quotes') {
     const qs = ws.quotes || [];
@@ -1044,10 +1046,9 @@ function renderInspector() {
 
 async function bootPublic() {
   try {
-    const [health, cast, wx, act] = await Promise.all([
+    const [health, active, act] = await Promise.all([
       api('/api/health'),
-      api('/api/cast/chloe-park'),
-      api('/api/cast/chloe-park/weather'),
+      api('/api/creator/active'),
       api('/api/activity'),
     ]);
     const conns = (health.connectors?.connected || []).length;
@@ -1055,23 +1056,60 @@ async function bootPublic() {
     pill.textContent = `${conns} Zero-Secret Connectors`;
     pill.classList.add(conns > 0 ? 'ok' : 'gold');
 
-    state.cast = cast;
-    if (wx.weather) {
-      document.getElementById('todayWeather').textContent = wx.weather.summary;
+    state.cast = active;
+    const personaId = active.id || 'sample-creator';
+    const displayName = active.displayName || 'Creator';
+    const firstName = displayName.split(' ')[0];
+    const city = active.bible?.city || 'Live Studio';
+    const wardrobe = active.bible?.wardrobe || [];
+
+    document.title = `${displayName} — Multi-Tenant UGC Creator on Fly.io Sprites`;
+    document.getElementById('headerTitle').textContent = `${displayName} · UGC Contractor`;
+    document.getElementById('headerSub').textContent = `${city} · Fly.io Sprite · Zero-Secret Connectors · Isolated SQLite + Pinecone`;
+    document.getElementById('castNavLabel').textContent = `${firstName}'s Cast Bible`;
+    document.getElementById('looksPill').textContent = `${wardrobe.length} looks`;
+    document.getElementById('castHeading').textContent = `${displayName} — Locked Cast Bible & Rate Card`;
+    document.getElementById('wardrobeHeading').textContent = `${wardrobe.length} ${city} Weather-Matched Outfits`;
+    document.getElementById('msgInput').placeholder = `Message ${firstName} as your brand… (Enter to send)`;
+
+    if (active.hasAvatar) {
+      const av = document.getElementById('headerAvatar');
+      av.src = `/api/cast/${encodeURIComponent(personaId)}/file/avatar-orig.jpg`;
+      av.alt = displayName;
+      av.style.display = 'block';
     }
-    if (wx.recommendedOutfit) {
-      document.getElementById('todayOutfit').textContent = wx.recommendedOutfit.split(':')[0];
-      const rec = wx.recommendedOutfit.toLowerCase();
-      const matched = (cast.bible?.wardrobe || []).find(w => rec.includes(w.name.toLowerCase()));
+    if (active.hasProfileCard) {
+      const cardUrl = `/api/cast/${encodeURIComponent(personaId)}/file/profile-card.png`;
+      const cardImg = document.getElementById('profileCardImg');
+      cardImg.src = cardUrl;
+      cardImg.alt = `${displayName} Profile Card`;
+      cardImg.style.display = 'block';
+      const cardLink = document.getElementById('profileCardLink');
+      cardLink.href = cardUrl;
+      cardLink.style.display = 'inline-flex';
+    }
+
+    if (active.weather) {
+      document.getElementById('todayWeather').textContent = active.weather.summary;
+    }
+    if (active.recommendedOutfit) {
+      document.getElementById('todayOutfit').textContent = active.recommendedOutfit.split(':')[0];
+      const rec = active.recommendedOutfit.toLowerCase();
+      const matched = wardrobe.find(w => rec.includes(w.name.toLowerCase()));
+      const imgEl = document.getElementById('todayImg');
       if (matched?.referencePrompt?.startsWith('wardrobe/')) {
-        document.getElementById('todayImg').src = `/api/cast/chloe-park/file/${matched.referencePrompt}`;
+        imgEl.src = `/api/cast/${encodeURIComponent(personaId)}/file/${matched.referencePrompt}`;
+        imgEl.style.display = 'block';
+      } else if (active.hasAvatar) {
+        imgEl.src = `/api/cast/${encodeURIComponent(personaId)}/file/avatar-orig.jpg`;
+        imgEl.style.display = 'block';
       }
     }
 
     const wGrid = document.getElementById('wardrobeGrid');
-    wGrid.innerHTML = (cast.bible?.wardrobe || []).map(w => `
+    wGrid.innerHTML = wardrobe.map(w => `
       <div class="w-tile">
-        ${w.referencePrompt?.startsWith('wardrobe/') ? `<img src="/api/cast/chloe-park/file/${esc(w.referencePrompt)}" alt="${esc(w.name)}" />` : ''}
+        ${w.referencePrompt?.startsWith('wardrobe/') ? `<img src="/api/cast/${encodeURIComponent(personaId)}/file/${esc(w.referencePrompt)}" alt="${esc(w.name)}" />` : ''}
         <div class="cap"><strong>${esc(w.name)}</strong><span>${esc(w.weatherTag)}</span></div>
       </div>
     `).join('');

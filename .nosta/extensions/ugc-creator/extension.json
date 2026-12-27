@@ -1,0 +1,13 @@
+{
+  "name": "ugc-creator",
+  "version": "1.0.0",
+  "description": "Reusable Nosta extension packaging UGC speech craft, top-ad teardown playbooks, and independent creator negotiation skills.",
+  "skills": [
+    "skills/ugc-speech-and-hooks/SKILL.md",
+    "skills/ugc-ad-teardown/SKILL.md",
+    "skills/creator-negotiation/SKILL.md"
+  ],
+  "flows": [
+    "../../flows/produce_brand_cut.yaml"
+  ]
+}

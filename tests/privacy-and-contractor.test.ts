@@ -16,7 +16,7 @@ let scanMessageUrls: typeof import("../src/contractor/engine.ts").scanMessageUrl
 let startDeliverableProduction: typeof import("../src/contractor/engine.ts").startDeliverableProduction;
 
 beforeAll(async () => {
-  tmpDataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "chloe-tenant-test-"));
+  tmpDataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "creator-tenant-test-"));
   process.env.DATA_ROOT = tmpDataRoot;
   const srv = await import("../src/server/index.ts");
   handleRequest = srv.handleRequest;
@@ -527,5 +527,260 @@ describe("Deterministic Multi-Tenant Privacy, Contractor Lifecycle & Recovery", 
     expect(isBlockedHostname("sprite.internal")).toBe(true);
     expect(isBlockedHostname("foo.flycast")).toBe(true);
     expect(isBlockedHostname("fly.io")).toBe(false);
+  });
+
+  test("meters exact raw microdollars and verifies HMAC-signed X-Creator-Proxy-Auth", async () => {
+    const { UsageCollector, priceLlmMicros } = await import("../src/metering/usage.ts");
+    const { signProxyAuthHeader, verifyProxyAuthHeader } = await import("../src/auth/tenants.ts");
+
+    expect(priceLlmMicros({ promptTokens: 1000, completionTokens: 500 })).toBe(1200);
+    expect(priceLlmMicros({ promptTokens: 10, completionTokens: 10, providerCostUsd: 0.0025 })).toBe(2500);
+
+    const col = new UsageCollector("turn:test");
+    col.recordLlm({ model: "openai/gpt-4.1-mini", promptTokens: 1000, completionTokens: 500 });
+    col.recordContextSearch("Fly.io Sprites");
+    col.recordDeepgramTts("aura-2-thalia-en", 100);
+    col.recordDeepgramStt(45);
+    col.recordPinecone("query");
+    col.recordSpriteRender(10);
+    const sum = col.summary();
+    expect(sum.events.length).toBe(6);
+    expect(sum.rawTotalMicros).toBe(1200 + 5000 + 3000 + 3240 + 200 + 5000);
+
+    const secret = "test-gateway-secret-32-bytes-min";
+    const validHdr = signProxyAuthHeader(
+      { customerId: "cust_acme_1234abcd", email: "a@acme.test", brandName: "Acme" },
+      secret,
+    );
+    const parsed = verifyProxyAuthHeader(validHdr, secret);
+    expect(parsed?.customerId).toBe("cust_acme_1234abcd");
+    expect(parsed?.email).toBe("a@acme.test");
+
+    // Wrong secret, tampered payload, or expired (>60s) must fail closed
+    expect(verifyProxyAuthHeader(validHdr, "wrong-secret")).toBeNull();
+    expect(verifyProxyAuthHeader(validHdr + "x", secret)).toBeNull();
+    const expiredHdr = signProxyAuthHeader(
+      {
+        customerId: "cust_acme_1234abcd",
+        email: "a@acme.test",
+        brandName: "Acme",
+        ts: Math.floor(Date.now() / 1000) - 120,
+      },
+      secret,
+    );
+    expect(verifyProxyAuthHeader(expiredHdr, secret)).toBeNull();
+
+    // Gateway secret loaded from <DATA_ROOT>/.gateway.secret persists across restarts
+    const prevEnv = process.env.SPRITE_GATEWAY_SECRET;
+    delete process.env.SPRITE_GATEWAY_SECRET;
+    try {
+      const gwFile = path.join(process.env.DATA_ROOT!, ".gateway.secret");
+      fs.writeFileSync(gwFile, secret + "\n", { mode: 0o600 });
+      const proxied = await reqJson("/api/tenant/workspace", {
+        headers: { "X-Creator-Proxy-Auth": validHdr },
+      });
+      expect(proxied.status).toBe(200);
+      expect((proxied.json.isolation as Record<string, string>).customerId).toBe("cust_acme_1234abcd");
+
+      const forged = await reqJson("/api/tenant/workspace", {
+        headers: { "X-Creator-Proxy-Auth": signProxyAuthHeader({ customerId: "cust_acme_1234abcd", email: "a@acme.test", brandName: "Acme" }, "wrong-secret") },
+      });
+      expect(forged.status).toBe(401);
+    } finally {
+      if (prevEnv !== undefined) process.env.SPRITE_GATEWAY_SECRET = prevEnv;
+    }
+  });
+
+  test("independent safety reviewer agent & Antigravity ACP driver helpers work cleanly", async () => {
+    const { runSafetyReviewerAgent } = await import("../src/contractor/engine.ts");
+    const { isAntigravityQuotaFailure, parseAcpToolEnvelope } = await import(
+      "../src/connectors/antigravity.ts"
+    );
+
+    // 1. Contextual Safety Reviewer approves benign phrases & PG styling (zero regex false positives!)
+    const okSafe = await runSafetyReviewerAgent({
+      title: "Anti-scam SaaS walkthrough (not a thirst trap)",
+      hookAngle: "Calm desk demo in a charcoal blazer with sunglasses on the desk",
+      stylingNotes: "smart-casual charcoal blazer indoors",
+      callLlm: async () =>
+        JSON.stringify({
+          approved: true,
+          category: "safe",
+          reason: "PG brand-safe desk demo with everyday wardrobe.",
+        }),
+    });
+    expect(okSafe.approved).toBe(true);
+    expect(okSafe.category).toBe("safe");
+
+    // 2. Contextual Safety Reviewer rejects suggestive / NSFW brief
+    const blocked = await runSafetyReviewerAgent({
+      title: "Lingerie promo shoot",
+      stylingNotes: "lingerie on bed",
+      callLlm: async () =>
+        JSON.stringify({
+          approved: false,
+          category: "nsfw",
+          reason: "Suggestive lingerie shoot violates PG brand-safe creator boundaries.",
+        }),
+    });
+    expect(blocked.approved).toBe(false);
+    expect(blocked.category).toBe("nsfw");
+
+    // 3. Reviewer fails closed if model returns malformed output
+    const malformed = await runSafetyReviewerAgent({
+      title: "Malformed test",
+      callLlm: async () => "not valid json",
+    });
+    expect(malformed.approved).toBe(false);
+    expect(malformed.category).toBe("review_error");
+
+    // 4. Antigravity quota detection catches banners + stopReason and ignores normal replies
+    expect(
+      isAntigravityQuotaFailure({
+        response: "⚠ Individual quota reached. Please upgrade your subscription.",
+        stopReason: "end_turn",
+      }),
+    ).toBe(true);
+    expect(
+      isAntigravityQuotaFailure({
+        response: "Sure, let's plan your 45s demo!",
+        stopReason: "rate_limit",
+      }),
+    ).toBe(true);
+    expect(
+      isAntigravityQuotaFailure({
+        response: "Hey! Totally down for a 45s demo walking through your connectors docs.",
+        stopReason: "end_turn",
+      }),
+    ).toBe(false);
+
+    // 5. ACP tool envelope parser handles JSON tool_calls, fenced JSON, and plain text
+    const toolTurn = parseAcpToolEnvelope(
+      '```json\n{"reply":"","tool_calls":[{"name":"analyze_top_ugc_ads","arguments":{"category":"dev tools","platform":"tiktok"}}]}\n```',
+    );
+    expect(toolTurn.toolCalls.length).toBe(1);
+    expect(toolTurn.toolCalls[0].function.name).toBe("analyze_top_ugc_ads");
+    expect(JSON.parse(toolTurn.toolCalls[0].function.arguments).category).toBe("dev tools");
+
+    const plainTurn = parseAcpToolEnvelope("Honestly I'd open right on your live docs page.");
+    expect(plainTurn.toolCalls.length).toBe(0);
+    expect(plainTurn.reply).toBe("Honestly I'd open right on your live docs page.");
+
+    // 6. Nosta primitives: extension skills load cleanly, Living Artifact HTML renders safely,
+    // and Flow/Artifact sync degrades cleanly when no `nosta` connector is attached.
+    const {
+      loadCreatorNostaSkills,
+      buildDeliverableArtifactHtml,
+      startNostaProductionFlow,
+      formatNostaFlowName,
+    } = await import("../src/connectors/nosta.ts");
+    const { resolveEffectiveOutfit } = await import("../src/contractor/engine.ts");
+    const longFlowName = formatNostaFlowName(
+      "Beacon Dev",
+      "Fly.io Connectors — Zero-Credential Agent API Access (45s 9:16)",
+      1,
+    );
+    expect(longFlowName.length).toBeLessThanOrEqual(80);
+    expect(longFlowName.endsWith("(v1)")).toBe(true);
+    expect(
+      resolveEffectiveOutfit("Smart-casual blazer indoors", "Rainy / Drizzle (Rain Shell)"),
+    ).toBe("Client styling: Smart-casual blazer indoors");
+    expect(resolveEffectiveOutfit("", "Rainy / Drizzle (Rain Shell)")).toBe(
+      "Rainy / Drizzle (Rain Shell)",
+    );
+    const skills = await loadCreatorNostaSkills();
+    expect(skills.map((s) => s.id)).toEqual([
+      "creator-negotiation",
+      "ugc-ad-teardown",
+      "ugc-speech-and-hooks",
+    ]);
+    const html = buildDeliverableArtifactHtml({
+      creatorName: "Sample Creator",
+      brandName: "Acme <Test>",
+      title: "45s Cut",
+      version: 1,
+      episodeSlug: "2026-12-26-acme-cut-v1",
+      durationSec: 44.2,
+      lufs: -14.6,
+      truePeak: -1.4,
+      silenceCount: 0,
+      qaVerdict: "PASS (P0:0 P1:0 P2:0)",
+      qaSummary: "All 6 tiles crisp.",
+      outfit: "Charcoal blazer",
+      brollUrl: "https://example.com",
+      transcript: "Real receipt walkthrough.",
+      videoUrl: "https://app.nosta.dev/api/media/test/cut-v1.mp4",
+    });
+    expect(html).toContain("Acme &lt;Test&gt;");
+    expect(html).toContain("-14.60 LUFS");
+    expect(html).toContain("<video controls");
+
+    // 7. Composable ProductionConfig layering, Nosta local/YAML flow payload builders, & owner clip routes
+    const { mergeProductionConfig, resolveProductionConfig } = await import("../src/media/pipeline.ts");
+    const { buildNostaFlowCreateBody } = await import("../src/connectors/nosta.ts");
+    const localFlow = buildNostaFlowCreateBody({
+      deliverableId: "del_test",
+      version: 1,
+      title: "45s Cut",
+      brandName: "Acme",
+      customerId: "cust_acme_1234",
+      episodeSlug: "2026-12-26-acme-cut-v1",
+      briefSummary: "Test brief",
+    });
+    expect(localFlow.body.mode).toBe("local");
+    expect(String(localFlow.body.name).length).toBeLessThanOrEqual(80);
+    const composed = mergeProductionConfig(
+      { bRoll: { provider: "scrolling_video", durationSec: 4.5 }, audio: { ambientDb: -34 } },
+      { aRoll: { provider: "external_clips" }, execution: { mode: "nosta_workflow", nostaDefinition: "produce_ugc_short" } },
+      { bRoll: { provider: "invalid_mode" as never } },
+    );
+    expect(composed.execution.mode).toBe("nosta_workflow");
+    expect(composed.execution.nostaDefinition).toBe("produce_ugc_short");
+    expect(composed.aRoll.provider).toBe("external_clips");
+    expect(composed.bRoll.provider).toBe("scrolling_video");
+    expect(composed.bRoll.durationSec).toBe(4.5);
+    expect(composed.audio.ambientDb).toBe(-34);
+
+    const envComposed = await resolveProductionConfig({
+      envJson: JSON.stringify({ bRoll: { provider: "scrolling_video" }, qa: { gate: "audio_only" } }),
+      override: { delivery: { nostaSync: false } },
+    });
+    expect(envComposed.bRoll.provider).toBe("scrolling_video");
+    expect(envComposed.qa.gate).toBe("audio_only");
+    expect(envComposed.delivery.nostaSync).toBe(false);
+
+    const yamlFlow = buildNostaFlowCreateBody({
+      deliverableId: "del_yaml123",
+      version: 2,
+      title: "Live Product Cut",
+      brandName: "Acme",
+      customerId: "cust_acme_1234",
+      episodeSlug: "2026-12-27-acme-v2",
+      briefSummary: "Brief",
+      mode: "yaml",
+      definitionName: "produce_ugc_short",
+      workspace: "creator-studio",
+      extraValues: { brollUrl: "https://example.com" },
+    });
+    expect(yamlFlow.body.mode).toBe("yaml");
+    expect(yamlFlow.body.definitionName).toBe("produce_ugc_short");
+    expect((yamlFlow.body.values as Record<string, string>).brollUrl).toBe("https://example.com");
+
+    // Owner production-config & clip-upload routes fail closed (403) without X-Owner-Token
+    expect((await reqJson("/api/owner/production-config")).status).toBe(403);
+    expect(
+      (await reqJson(`/api/owner/tenants/${customerIdA}/deliverables/del_missing/clips?filename=clip-01.mp4`, { method: "POST" })).status,
+    ).toBe(403);
+    const ownerTok2 = await getOwnerToken();
+    const cfgRes = await reqJson("/api/owner/production-config", {
+      headers: { "X-Owner-Token": ownerTok2 },
+    });
+    expect(cfgRes.status).toBe(200);
+    expect((cfgRes.json.productionConfig as { execution: { mode: string } }).execution.mode).toBe("local_pipeline");
+    const missingClip = await reqJson(
+      `/api/owner/tenants/${customerIdA}/deliverables/del_missing/clips?filename=clip-01.mp4`,
+      { method: "POST", headers: { "X-Owner-Token": ownerTok2 } },
+    );
+    expect(missingClip.status).toBe(404);
   });
 });

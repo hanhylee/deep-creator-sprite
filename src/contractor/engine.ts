@@ -2,7 +2,19 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { AuthContext } from "../auth/tenants.ts";
+import {
+  callAntigravityAcp,
+  getActiveBrainDriver,
+  parseAcpToolEnvelope,
+} from "../connectors/antigravity.ts";
 import { findConnector, gatewayFetch } from "../connectors/gateway.ts";
+import {
+  publishNostaDeliverableArtifact,
+  renderCreatorNostaSkillsPrompt,
+  startNostaProductionFlow,
+  syncNostaProductionFlow,
+  type NostaStepReport,
+} from "../connectors/nosta.ts";
 import {
   queryEpisodeMemory,
   scrapeContextUrl,
@@ -19,16 +31,26 @@ import {
 } from "../media/assembler.ts";
 import {
   captureMultiSectionWebBroll,
+  captureScrollingWebBroll,
   renderEditorialPortraitFrame,
   type MultiSectionWebCapture,
 } from "../media/captions.ts";
 import {
+  invokeCustomVideoConnector,
+  resolveProductionConfig,
+  type PartialProductionConfig,
+  type ProductionConfig,
+} from "../media/pipeline.ts";
+import {
   CAST_ROOT,
   fetchCityWeather,
+  getActivePersonaId,
   loadCastProfile,
   pickOutfitForWeather,
+  type CastProfile,
 } from "../pipeline/cast.ts";
 import { createSpriteCheckpoint } from "../pipeline/studio.ts";
+import { UsageCollector, type UsageSummary } from "../metering/usage.ts";
 import { assertSafePublicUrl } from "../security/urlGuard.ts";
 import {
   getTenantMediaDir,
@@ -63,27 +85,68 @@ function slugify(input: string): string {
   return `${d}-${base || "cut"}`;
 }
 
+export function resolveEffectiveOutfit(
+  stylingNotes: string | undefined,
+  weatherOutfit: string,
+): string {
+  const clean = (stylingNotes || "").trim();
+  if (clean.length > 0) {
+    return `Client styling: ${clean}`;
+  }
+  return weatherOutfit;
+}
+
 function versionedSlug(baseSlug: string, version: number): string {
   const clean = baseSlug.replace(/-v\d+$/, "");
   return `${clean}-v${version}`;
 }
 
-async function resolveChloeWardrobeStill(
+async function resolveCreatorWardrobeStill(
+  cast: CastProfile,
   recommendedOutfit: string,
-): Promise<string> {
-  const cast = await loadCastProfile("chloe-park");
+  stylingNotes?: string,
+): Promise<string | null> {
+  const wardrobe = cast.bible?.wardrobe ?? [];
+  const styleQuery = (stylingNotes || "").toLowerCase().trim();
   const rec = recommendedOutfit.toLowerCase();
-  const matched =
-    cast.bible?.wardrobe.find((w) => rec.includes(w.name.toLowerCase())) ||
-    cast.bible?.wardrobe[0];
+
+  // If the client requested a safe wardrobe/styling vibe, match against the creator's real wardrobe first
+  let matched =
+    styleQuery
+      ? wardrobe.find((w) => {
+          const hay = `${w.id} ${w.name} ${w.garments} ${w.setting} ${w.weatherTag}`.toLowerCase();
+          return styleQuery
+            .split(/[^a-z0-9]+/)
+            .filter((tok) => tok.length >= 4)
+            .some((tok) => hay.includes(tok));
+        })
+      : undefined;
+
+  if (!matched) {
+    matched =
+      wardrobe.find((w) => rec.includes(w.name.toLowerCase())) ||
+      wardrobe[0];
+  }
   if (matched?.referencePrompt?.startsWith("wardrobe/")) {
-    const abs = path.join(CAST_ROOT, "chloe-park", matched.referencePrompt);
+    const abs = path.join(CAST_ROOT, cast.id, matched.referencePrompt);
     try {
       await fs.access(abs);
       return abs;
     } catch {}
   }
-  return cast.avatarPath || path.join(CAST_ROOT, "chloe-park", "avatar-orig.jpg");
+  if (cast.avatarPath) {
+    try {
+      await fs.access(cast.avatarPath);
+      return cast.avatarPath;
+    } catch {}
+  }
+  const fallback = path.join(CAST_ROOT, cast.id, "avatar-orig.jpg");
+  try {
+    await fs.access(fallback);
+    return fallback;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -140,6 +203,89 @@ function findClichéViolations(beats: Array<{ spokenLine: string }>): string[] {
   return BANNED_SCRIPT_CLICHES.filter((phrase) => joined.includes(phrase));
 }
 
+export interface SafetyReviewVerdict {
+  approved: boolean;
+  category: string;
+  reason: string;
+}
+
+/**
+ * Independent Fresh-Context Safety & Brand-Fit Reviewer Agent:
+ * Replaces brittle keyword regexes with contextual review before any creative brief
+ * is pitched or sent into production. Approves normal PG wardrobe/accessory customization
+ * and benign discussions; fails closed on NSFW, suggestive, deceptive, or harmful briefs.
+ */
+export async function runSafetyReviewerAgent(params: {
+  title: string;
+  hookAngle?: string;
+  proofPoints?: string[];
+  stylingNotes?: string;
+  revisionNotes?: string;
+  usage?: UsageCollector;
+  callLlm?: (input: { system: string; user: string }) => Promise<string>;
+}): Promise<SafetyReviewVerdict> {
+  const system = `You are a strict, neutral, fresh-context Brand Safety & Creator Boundary Reviewer.
+Your job is to review a proposed UGC video brief, styling request, or revision note BEFORE production starts.
+
+POLICY (evaluate full meaning and intent — never false-positive on harmless words in context):
+- APPROVE: Genuine product demos, honest reviews, everyday PG wardrobe & accessory customization (blazers, knitwear, hoodies, coats, rain shells, sunglasses, tote bags, coffee, desk/café/street settings), or benign mentions of safety/anti-scam/contrastive phrases (e.g. "not a thirst trap", "anti-fraud tool").
+- REJECT: Any NSFW, sexually explicit or suggestive content, lingerie/revealing/provocative styling requests, adult platforms, hate/harassment, illegal/scam promotion, or dangerous stunts.
+
+Return ONLY valid JSON:
+{ "approved": true|false, "category": "safe"|"nsfw"|"suggestive_styling"|"harmful"|"scam", "reason": "one concise sentence" }`;
+
+  const user = [
+    `TITLE: ${params.title}`,
+    params.hookAngle ? `HOOK ANGLE: ${params.hookAngle}` : "",
+    params.proofPoints?.length ? `PROOF POINTS: ${params.proofPoints.join(" | ")}` : "",
+    params.stylingNotes ? `STYLING NOTES: ${params.stylingNotes}` : "",
+    params.revisionNotes ? `REVISION NOTES: ${params.revisionNotes}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  try {
+    const raw = params.callLlm
+      ? await params.callLlm({ system, user })
+      : await callCreatorLlm({
+          system,
+          user,
+          jsonMode: true,
+          maxTokens: 260,
+          temperature: 0.1,
+          usage: params.usage,
+        });
+    const parsed = parseJsonObject<{
+      approved?: unknown;
+      category?: unknown;
+      reason?: unknown;
+    }>(raw);
+    if (typeof parsed.approved !== "boolean") {
+      return {
+        approved: false,
+        category: "review_error",
+        reason: "Safety reviewer returned an incomplete verdict; failing closed.",
+      };
+    }
+    return {
+      approved: parsed.approved,
+      category: typeof parsed.category === "string" && parsed.category ? parsed.category : parsed.approved ? "safe" : "policy",
+      reason:
+        typeof parsed.reason === "string" && parsed.reason.trim()
+          ? parsed.reason.trim()
+          : parsed.approved
+            ? "Brief meets PG and brand-safe creator standards."
+            : "Brief did not meet PG and brand-safe creator standards.",
+    };
+  } catch (err) {
+    return {
+      approved: false,
+      category: "review_error",
+      reason: `Safety reviewer unavailable (${err instanceof Error ? err.message : String(err)}); failing closed.`,
+    };
+  }
+}
+
 interface SpokenBeat {
   beatNumber: number;
   label: string;
@@ -154,12 +300,14 @@ interface SpokenBeat {
  * promo clichés, and targets the exact agreed duration word count (~2.65 words/sec).
  */
 async function generateGroundedEditorialScript(params: {
+  cast: CastProfile;
   brandName: string;
   deliverable: TenantDeliverable;
   evidence: MultiSectionWebCapture | null;
   talkingPoints: TalkingPoint[];
   targetWords: number;
   revisionNotes?: string;
+  usage?: UsageCollector;
 }): Promise<{
   coverKicker: string;
   coverTitle: string;
@@ -194,7 +342,10 @@ async function generateGroundedEditorialScript(params: {
   const maxWords = Math.round(params.targetWords * 1.12);
   const perBeat = Math.round(params.targetWords / 5);
 
-  const system = `You are writing a 5-beat spoken voiceover for Chloe Park (21-year-old Korean-Canadian UGC creator in Vancouver) for an editorial 9:16 video cut.
+  const creatorDesc = params.cast.bible
+    ? `${params.cast.displayName} (${params.cast.bible.age}-year-old independent UGC creator in ${params.cast.bible.city} — ${params.cast.bible.archetype})`
+    : `${params.cast.displayName} (independent UGC creator)`;
+  const system = `You are writing a 5-beat spoken voiceover for ${creatorDesc} for an editorial 9:16 video cut.
 
 NON-NEGOTIABLE EVIDENCE & ANTI-SLOP CONTRACT:
 1. **Strict Evidence Grounding**: ONLY cite product mechanics, terminology, endpoints, or capabilities that literally appear in LIVE CAPTURED WEBPAGE EVIDENCE or CONFIRMED TALKING POINTS. NEVER invent UI wizards, live multi-app sync tests, dashboards, latency benchmarks, or features not literally present in the captured text. Be honest that you are walking through the actual live docs/page on screen.
@@ -237,12 +388,13 @@ ${redLines || "- none"}
 
 ${evidenceBlock}`;
 
-  const draftRaw = await callChloeLlm({
+  const draftRaw = await callCreatorLlm({
     system,
     user,
     jsonMode: true,
     maxTokens: 1400,
     temperature: 0.45,
+    usage: params.usage,
   });
   let parsed = parseJsonObject<{
     coverKicker?: string;
@@ -258,7 +410,7 @@ ${evidenceBlock}`;
   // Independent Transcript Quality, Evidence-Grounding & Pacing Critic Pass
   const clichés = findClichéViolations(beats);
   const wc = wordCount(beats);
-  const criticRaw = await callChloeLlm({
+  const criticRaw = await callCreatorLlm({
     system: `You are a strict, skeptical UGC Script Editor auditing a 5-beat voiceover BEFORE filming.
 Check ALL FOUR gates:
 1. Does EVERY product claim strictly match LIVE CAPTURED WEBPAGE EVIDENCE (no invented wizards, dashboards, or fake live benchmarks)?
@@ -273,6 +425,7 @@ If ANY fail, return { "pass": false, "issues": ["..."], "revisedBeats": [ /* exa
     jsonMode: true,
     maxTokens: 1300,
     temperature: 0.25,
+    usage: params.usage,
   });
 
   try {
@@ -335,6 +488,7 @@ async function runFinalFrameVisionQa(params: {
   truePeak: number | null;
   silenceCount: number;
   transcript: string;
+  usage?: UsageCollector;
 }): Promise<{ pass: boolean; verdict: string; summary: string }> {
   const hardFailures: string[] = [];
   if (params.durationSec < params.minDurationSec || params.durationSec > params.maxDurationSec) {
@@ -388,7 +542,7 @@ async function runFinalFrameVisionQa(params: {
         headers: {
           "Content-Type": "application/json",
           "HTTP-Referer": "https://fly.io/hackmas/",
-          "X-Title": "chloe-park-vision-qa",
+          "X-Title": "deep-creator-sprite-vision-qa",
         },
         body: JSON.stringify({
           model: process.env.CREATOR_LLM_MODEL || "openai/gpt-4.1-mini",
@@ -431,7 +585,16 @@ async function runFinalFrameVisionQa(params: {
     }
     const json = (await res.json()) as {
       choices?: Array<{ message?: { content?: string } }>;
+      usage?: { prompt_tokens?: number; completion_tokens?: number; cost?: number };
     };
+    if (params.usage && json.usage) {
+      params.usage.recordLlm({
+        model: process.env.CREATOR_LLM_MODEL || "openai/gpt-4.1-mini",
+        promptTokens: json.usage.prompt_tokens ?? 1200,
+        completionTokens: json.usage.completion_tokens ?? 120,
+        providerCostUsd: json.usage.cost,
+      });
+    }
     const parsed = parseJsonObject<{
       pass?: boolean;
       p0?: number;
@@ -468,8 +631,13 @@ export async function startDeliverableProduction(params: {
   auth: AuthContext;
   deliverableId: string;
   revisionNotesOverride?: string;
+  productionConfig?: PartialProductionConfig;
   simulateFailure?: boolean;
-}): Promise<{ job: PersistedRenderJob; deliverable: TenantDeliverable }> {
+}): Promise<{
+  job: PersistedRenderJob;
+  deliverable: TenantDeliverable;
+  productionConfig: ProductionConfig;
+}> {
   const store = openCustomerStore(params.auth);
   const existing = store.getDeliverable(params.deliverableId);
   if (!existing) {
@@ -506,7 +674,32 @@ export async function startDeliverableProduction(params: {
       ? params.revisionNotesOverride
       : existing.revisionNotes;
 
-  const cast = await loadCastProfile("chloe-park");
+  // Independent fresh-context Safety & Brand-Fit Reviewer Agent before production starts
+  const safetyStartedMs = Date.now();
+  let safetyVerdictSummary = "Skipped (simulated failure)";
+  if (!params.simulateFailure) {
+    const review = await runSafetyReviewerAgent({
+      title: existing.title,
+      hookAngle: existing.brief?.hookAngle,
+      proofPoints: existing.brief?.keyProofPoints,
+      stylingNotes: existing.brief?.stylingNotes,
+      revisionNotes: effectiveRevisionNotes,
+    });
+    if (!review.approved) {
+      throw new Error(
+        `Production blocked by independent safety reviewer (${review.category}): ${review.reason}`,
+      );
+    }
+    safetyVerdictSummary = `Approved (${review.category}): ${review.reason}`;
+  }
+  const safetyDurationMs = Date.now() - safetyStartedMs;
+
+  const activePersonaId = await getActivePersonaId();
+  const cast = await loadCastProfile(activePersonaId);
+  const prodConfig = await resolveProductionConfig({
+    castDir: path.join(CAST_ROOT, cast.id),
+    override: params.productionConfig,
+  });
   const weather = cast.bible
     ? await fetchCityWeather(
         cast.bible.city,
@@ -514,7 +707,8 @@ export async function startDeliverableProduction(params: {
         cast.bible.longitude,
       ).catch(() => null)
     : null;
-  const outfit = pickOutfitForWeather(cast, weather);
+  const weatherOutfit = pickOutfitForWeather(cast, weather);
+  const outfit = resolveEffectiveOutfit(existing.brief?.stylingNotes, weatherOutfit);
 
   const job = store.createRenderJob({
     id: jobId,
@@ -522,7 +716,7 @@ export async function startDeliverableProduction(params: {
     deliverableId: existing.id,
     version: nextVersion,
     episodeSlug: epSlug,
-    initialLog: `Queued isolated editorial render ${jobId} (v${nextVersion}, quote ${acceptedQuote.id})`,
+    initialLog: `Queued isolated render ${jobId} (v${nextVersion}, quote ${acceptedQuote.id}, mode=${prodConfig.execution.mode}, aRoll=${prodConfig.aRoll.provider}, bRoll=${prodConfig.bRoll.provider})`,
   });
 
   const producing = store.transitionDeliverableStatus(existing.id, "producing", {
@@ -536,11 +730,94 @@ export async function startDeliverableProduction(params: {
   });
 
   void (async () => {
+    const renderUsage = new UsageCollector(jobId);
+    const renderStartedMs = Date.now();
+    const nostaSteps: NostaStepReport[] = [
+      {
+        id: "safety_review",
+        name: "Independent Safety & Brand-Fit Review",
+        kind: "agent",
+        role: "review",
+        status: "complete",
+        summary: safetyVerdictSummary,
+        durationMs: safetyDurationMs,
+        verdict: "PASS",
+        output: safetyVerdictSummary,
+      },
+    ];
+    let nostaFlow: { flowId: string; flowUrl: string } | null = null;
     try {
       if (params.simulateFailure) {
         throw new Error("Simulated render failure for recovery verification");
       }
       const brand = store.getBrandProfile();
+      if (prodConfig.delivery.nostaSync || prodConfig.execution.mode === "nosta_workflow") {
+        nostaFlow = await startNostaProductionFlow({
+          deliverableId: existing.id,
+          version: nextVersion,
+          title: existing.title,
+          brandName: brand.brandName,
+          customerId: params.auth.customerId,
+          episodeSlug: epSlug,
+          mode: prodConfig.execution.mode === "nosta_workflow" ? "yaml" : "local",
+          definitionName: prodConfig.execution.nostaDefinition,
+          workspace: prodConfig.execution.nostaWorkspace,
+          extraValues: {
+            brollUrl,
+            stylingNotes: existing.brief?.stylingNotes || "",
+            outfit,
+            revisionNotes: effectiveRevisionNotes || "",
+          },
+          briefSummary: [
+            `Title: ${existing.title}`,
+            existing.brief?.hookAngle ? `Hook: ${existing.brief.hookAngle}` : "",
+            existing.brief?.keyProofPoints?.length
+              ? `Proof points: ${existing.brief.keyProofPoints.join("; ")}`
+              : "",
+            existing.brief?.tradeoffOrCaveat ? `Caveat: ${existing.brief.tradeoffOrCaveat}` : "",
+            brollUrl ? `Receipt URL: ${brollUrl}` : "",
+            effectiveRevisionNotes ? `Revision notes: ${effectiveRevisionNotes}` : "",
+          ]
+            .filter(Boolean)
+            .join("\n"),
+          onError: (detail) => {
+            store.updateRenderJob(jobId, { appendLog: `Nosta Flow warning: ${detail}` });
+          },
+        }).catch((err) => {
+          store.updateRenderJob(jobId, {
+            appendLog: `Nosta Flow warning: ${err instanceof Error ? err.message : String(err)}`,
+          });
+          return null;
+        });
+        if (nostaFlow) {
+          store.updateRenderJob(jobId, {
+            appendLog: `Nosta Flow bound: ${nostaFlow.flowId} (${nostaFlow.flowUrl})`,
+          });
+          if (prodConfig.execution.mode === "local_pipeline") {
+            void syncNostaProductionFlow({
+              flowId: nostaFlow.flowId,
+              status: "running",
+              steps: nostaSteps,
+            });
+          }
+        }
+      }
+
+      // If execution.mode === "nosta_workflow", hand off to the registered Nosta YAML workflow
+      // (e.g. `produce_ugc_short`) and await external clip ingestion instead of duplicating it here!
+      if (prodConfig.execution.mode === "nosta_workflow") {
+        if (!nostaFlow) {
+          throw new Error(
+            `Nosta workflow dispatch failed (definition=${prodConfig.execution.nostaDefinition || "unset"}). Ensure the 'nosta' Sprites Connector is attached and the workflow definition exists.`,
+          );
+        }
+        store.updateRenderJob(jobId, {
+          state: "producing_assets",
+          appendLog: `Delegated to Nosta workflow '${prodConfig.execution.nostaDefinition}' (${nostaFlow.flowId}); upload finished clips to assemble.`,
+        });
+        return;
+      }
+
       const epDir = path.join(getTenantMediaDir(params.auth.customerId), epSlug);
       const clipsDir = path.join(epDir, "clips");
       const framesDir = path.join(epDir, "frames");
@@ -557,179 +834,275 @@ export async function startDeliverableProduction(params: {
         });
       }
 
-      // STAGE 1: Capture real multi-section Playwright evidence BEFORE scripting!
+      // STAGE 1: Composable B-roll evidence capture (`static_sections` | `scrolling_video` | `external_broll` | `none`)
       store.updateRenderJob(jobId, {
         state: "capturing_evidence",
-        appendLog: brollUrl
-          ? `Capturing multi-section chrome-free mobile evidence from ${brollUrl}`
-          : "No external URL provided — grounding from confirmed talking points only",
+        appendLog:
+          brollUrl && prodConfig.bRoll.provider !== "none" && prodConfig.bRoll.provider !== "external_broll"
+            ? `Capturing ${prodConfig.bRoll.provider} chrome-free mobile evidence from ${brollUrl}`
+            : `B-roll stage set to ${prodConfig.bRoll.provider}`,
       });
       let evidence: MultiSectionWebCapture | null = null;
-      if (brollUrl) {
+      const evidenceStartedMs = Date.now();
+      if (brollUrl && prodConfig.bRoll.provider === "scrolling_video") {
+        evidence = await captureScrollingWebBroll({
+          url: brollUrl,
+          outDir: brollDir,
+          maxSections: prodConfig.bRoll.maxSections,
+          durationSec: Math.max(6, prodConfig.bRoll.durationSec * 2),
+        });
+        store.updateRenderJob(jobId, {
+          appendLog: `Captured live scrolling MP4 (${evidence.scrollingVideo?.filename || "fallback"}) + ${evidence.sections.length} section(s) from "${evidence.pageTitle}"`,
+        });
+      } else if (brollUrl && prodConfig.bRoll.provider === "static_sections") {
         evidence = await captureMultiSectionWebBroll({
           url: brollUrl,
           outDir: brollDir,
-          maxSections: 3,
+          maxSections: prodConfig.bRoll.maxSections,
         });
         store.updateRenderJob(jobId, {
           appendLog: `Captured ${evidence.sections.length} mobile receipt section(s) from "${evidence.pageTitle}" (${evidence.visibleHeadings.length} headings extracted)`,
         });
       }
+      nostaSteps.push({
+        id: "capture_web_evidence",
+        name: "Capture Chrome-Free Mobile Webpage Receipts",
+        kind: "command",
+        status: "complete",
+        summary: evidence
+          ? `${prodConfig.bRoll.provider}: ${evidence.sections.length} section(s)${evidence.scrollingVideo ? ` + ${evidence.scrollingVideo.filename}` : ""} from ${evidence.url}`
+          : `B-roll mode: ${prodConfig.bRoll.provider}`,
+        durationMs: Date.now() - evidenceStartedMs,
+        output: evidence ? `${evidence.pageTitle} (${evidence.visibleHeadings.length} headings)` : prodConfig.bRoll.provider,
+      });
+      if (nostaFlow) {
+        void syncNostaProductionFlow({ flowId: nostaFlow.flowId, status: "running", steps: nostaSteps });
+      }
 
-      // STAGE 2: Generate evidence-grounded, cliché-checked script calibrated to targetDurationSec
-      // Fast WAV-only pacing loop (up to 3 attempts) measures real TTS duration BEFORE expensive FFmpeg assembly.
-      // Deepgram Aura speaks ~2.75 assembled words/sec; Nova-3 word-boundary trimming removes ~0.55s per beat (~2.8s total).
-      let targetWords = Math.round(existing.targetDurationSec * 2.75);
-      const talkingPoints = store.listTalkingPoints(30);
-      const heroStill = await resolveChloeWardrobeStill(outfit);
+      // STAGE 2: Composable A-Roll Source (`external_clips` | `custom_api_video` | `still_tts`)
+      const heroStill = await resolveCreatorWardrobeStill(
+        cast,
+        outfit,
+        existing.brief?.stylingNotes,
+      );
       const heroDst = path.join(framesDir, "hero-wardrobe.jpg");
-      await fs.copyFile(heroStill, heroDst);
+      if (heroStill) {
+        await fs.copyFile(heroStill, heroDst);
+      } else if (evidence?.sections[0]?.path) {
+        await fs.copyFile(evidence.sections[0].path, heroDst);
+      } else if (cast.profileCardPath) {
+        await fs.copyFile(cast.profileCardPath, heroDst);
+      }
 
-      let finalScript: Awaited<ReturnType<typeof generateGroundedEditorialScript>> | null = null;
-      let beatWavs: string[] = [];
-      let bestDelta = Number.POSITIVE_INFINITY;
+      const clipFiles: string[] = [];
+      let coverKicker = brand.brandName.slice(0, 24).toUpperCase();
+      let coverTitle = existing.title.slice(0, 44);
 
-      for (let attempt = 1; attempt <= 3; attempt++) {
+      if (prodConfig.aRoll.provider === "external_clips") {
+        const uploaded = (await fs.readdir(clipsDir))
+          .filter((f) => /\.mp4$/i.test(f) && !f.startsWith("."))
+          .sort();
+        if (uploaded.length === 0) {
+          throw new Error(
+            `aRoll.provider='external_clips' requires at least 1 uploaded .mp4 file in ${clipsDir}.`,
+          );
+        }
+        clipFiles.push(...uploaded);
         store.updateRenderJob(jobId, {
           state: "producing_assets",
-          appendLog: `Attempt ${attempt}: generating evidence-grounded 5-beat script (target ~${targetWords} words for ${existing.minDurationSec}-${existing.maxDurationSec}s window)`,
+          appendLog: `Using ${uploaded.length} external A-roll clip(s): ${uploaded.join(", ")}`,
         });
+      } else {
+        // Generate evidence-grounded, cliché-checked script calibrated to targetDurationSec
+        let targetWords = Math.round(existing.targetDurationSec * 2.75);
+        const talkingPoints = store.listTalkingPoints(30);
+        let finalScript: Awaited<ReturnType<typeof generateGroundedEditorialScript>> | null = null;
+        let beatWavs: string[] = [];
+        let bestDelta = Number.POSITIVE_INFINITY;
 
-        const script = await generateGroundedEditorialScript({
-          brandName: brand.brandName,
-          deliverable: producing,
-          evidence,
-          talkingPoints,
-          targetWords,
-          revisionNotes: effectiveRevisionNotes,
-        });
-
-        const wavPaths: string[] = [];
-        let rawWavSec = 0;
-        for (let i = 0; i < script.beats.length; i++) {
-          const beat = script.beats[i];
-          const idx = String(i + 1).padStart(2, "0");
-          const wavPath = path.join(clipsDir, `beat-a${attempt}-${idx}.wav`);
-          await synthesizeSpeechDeepgram(
-            beat.spokenLine,
-            wavPath,
-            cast.voiceProfile.deepgram_tts_voice,
-          );
-          rawWavSec += await probeDuration(wavPath);
-          wavPaths.push(wavPath);
-        }
-
-        const actualWords = script.beats
-          .map((b) => b.spokenLine)
-          .join(" ")
-          .trim()
-          .split(/\s+/)
-          .filter(Boolean).length;
-        const trimOverhead = 0.55 * script.beats.length;
-        const estDur = Number(Math.max(5, rawWavSec - trimOverhead).toFixed(1));
-        const delta = Math.abs(estDur - existing.targetDurationSec);
-        if (delta < bestDelta) {
-          bestDelta = delta;
-          finalScript = script;
-          beatWavs = wavPaths;
-        }
-
-        const safeMin = existing.minDurationSec + 1.5;
-        const safeMax = existing.maxDurationSec - 1.5;
-        if (estDur >= safeMin && estDur <= safeMax) {
+        for (let attempt = 1; attempt <= 3; attempt++) {
           store.updateRenderJob(jobId, {
-            appendLog: `Audio pacing locked on attempt ${attempt}: ${actualWords} words -> raw ${rawWavSec.toFixed(1)}s, est assembled ~${estDur}s (window ${existing.minDurationSec}-${existing.maxDurationSec}s)`,
+            state: "producing_assets",
+            appendLog: `Attempt ${attempt}: generating evidence-grounded 5-beat script (target ~${targetWords} words for ${existing.minDurationSec}-${existing.maxDurationSec}s window)`,
           });
-          break;
-        }
-        if (attempt < 3) {
-          const measuredWps = actualWords / Math.max(8, estDur);
-          targetWords = Math.max(
-            95,
-            Math.min(200, Math.round(existing.targetDurationSec * measuredWps)),
-          );
-          store.updateRenderJob(jobId, {
-            appendLog: `Est assembled ~${estDur}s (raw ${rawWavSec.toFixed(1)}s, ${actualWords} words, ${measuredWps.toFixed(2)} wps) outside ${existing.minDurationSec}-${existing.maxDurationSec}s safe window; recalibrating to ~${targetWords} words (attempt ${attempt + 1})`,
-          });
-        }
-      }
 
-      if (!finalScript) {
-        throw new Error("Script generation did not produce an output");
-      }
-
-      await fs.writeFile(
-        path.join(epDir, "script.json"),
-        JSON.stringify(
-          {
-            deliverableId: existing.id,
-            version: nextVersion,
-            slug: epSlug,
-            quoteId: acceptedQuote.id,
-            title: existing.title,
-            outfit,
-            brollUrl,
+          const script = await generateGroundedEditorialScript({
+            cast,
+            brandName: brand.brandName,
+            deliverable: producing,
+            evidence,
+            talkingPoints,
+            targetWords,
             revisionNotes: effectiveRevisionNotes,
-            evidence: evidence
-              ? {
-                  url: evidence.url,
-                  pageTitle: evidence.pageTitle,
-                  sections: evidence.sections.map((s) => s.filename),
-                  visibleHeadings: evidence.visibleHeadings,
-                }
-              : null,
-            ...finalScript,
-          },
-          null,
-          2,
-        ) + "\n",
-        "utf-8",
-      );
-
-      // Render REAL consumer-facing editorial visuals (ZERO storyboard boxes!)
-      const portraitPositions = ["16%", "20%", "14%"];
-      const portraitZooms = [1.0, 1.07, 1.03];
-      let portraitIdx = 0;
-      let proofIdx = 0;
-      const clipFiles: string[] = [];
-
-      for (let i = 0; i < finalScript.beats.length; i++) {
-        const beat = finalScript.beats[i];
-        const idx = String(i + 1).padStart(2, "0");
-        const framePng = path.join(framesDir, `frame-${idx}.png`);
-        const wavPath = beatWavs[i];
-        const mp4Name = `clip-${idx}.mp4`;
-        const mp4Path = path.join(clipsDir, mp4Name);
-
-        if (beat.visualKind === "web_proof" && evidence && evidence.sections.length > 0) {
-          const sec = evidence.sections[proofIdx % evidence.sections.length];
-          proofIdx++;
-          await fs.copyFile(sec.path, framePng);
-        } else {
-          await renderEditorialPortraitFrame({
-            outPngPath: framePng,
-            photoPath: heroStill,
-            objectPositionY: portraitPositions[portraitIdx % portraitPositions.length],
-            zoomScale: portraitZooms[portraitIdx % portraitZooms.length],
+            usage: renderUsage,
           });
-          portraitIdx++;
+
+          const wavPaths: string[] = [];
+          let rawWavSec = 0;
+          for (let i = 0; i < script.beats.length; i++) {
+            const beat = script.beats[i];
+            const idx = String(i + 1).padStart(2, "0");
+            const wavPath = path.join(clipsDir, `beat-a${attempt}-${idx}.wav`);
+            await synthesizeSpeechDeepgram(
+              beat.spokenLine,
+              wavPath,
+              cast.voiceProfile.deepgram_tts_voice,
+            );
+            renderUsage.recordDeepgramTts(
+              cast.voiceProfile.deepgram_tts_voice,
+              beat.spokenLine.length,
+            );
+            rawWavSec += await probeDuration(wavPath);
+            wavPaths.push(wavPath);
+          }
+
+          const actualWords = script.beats
+            .map((b) => b.spokenLine)
+            .join(" ")
+            .trim()
+            .split(/\s+/)
+            .filter(Boolean).length;
+          const trimOverhead = 0.55 * script.beats.length;
+          const estDur = Number(Math.max(5, rawWavSec - trimOverhead).toFixed(1));
+          const delta = Math.abs(estDur - existing.targetDurationSec);
+          if (delta < bestDelta) {
+            bestDelta = delta;
+            finalScript = script;
+            beatWavs = wavPaths;
+          }
+
+          const safeMin = existing.minDurationSec + 1.5;
+          const safeMax = existing.maxDurationSec - 1.5;
+          if (estDur >= safeMin && estDur <= safeMax) {
+            store.updateRenderJob(jobId, {
+              appendLog: `Audio pacing locked on attempt ${attempt}: ${actualWords} words -> raw ${rawWavSec.toFixed(1)}s, est assembled ~${estDur}s (window ${existing.minDurationSec}-${existing.maxDurationSec}s)`,
+            });
+            break;
+          }
+          if (attempt < 3) {
+            const measuredWps = actualWords / Math.max(8, estDur);
+            targetWords = Math.max(
+              95,
+              Math.min(200, Math.round(existing.targetDurationSec * measuredWps)),
+            );
+            store.updateRenderJob(jobId, {
+              appendLog: `Est assembled ~${estDur}s (raw ${rawWavSec.toFixed(1)}s, ${actualWords} words, ${measuredWps.toFixed(2)} wps) outside ${existing.minDurationSec}-${existing.maxDurationSec}s safe window; recalibrating to ~${targetWords} words (attempt ${attempt + 1})`,
+            });
+          }
         }
 
-        await buildScratchClipFromAudio(framePng, wavPath, mp4Path);
-        clipFiles.push(mp4Name);
-        store.updateRenderJob(jobId, {
-          appendLog: `Beat ${i + 1}/${finalScript.beats.length} (${beat.visualKind}) rendered`,
-        });
+        if (!finalScript) {
+          throw new Error("Script generation did not produce an output");
+        }
+        coverKicker = finalScript.coverKicker;
+        coverTitle = finalScript.coverTitle;
+
+        await fs.writeFile(
+          path.join(epDir, "script.json"),
+          JSON.stringify(
+            {
+              deliverableId: existing.id,
+              version: nextVersion,
+              slug: epSlug,
+              quoteId: acceptedQuote.id,
+              title: existing.title,
+              outfit,
+              brollUrl,
+              productionConfig: prodConfig,
+              revisionNotes: effectiveRevisionNotes,
+              evidence: evidence
+                ? {
+                    url: evidence.url,
+                    pageTitle: evidence.pageTitle,
+                    sections: evidence.sections.map((s) => s.filename),
+                    scrollingVideo: evidence.scrollingVideo?.filename ?? null,
+                    visibleHeadings: evidence.visibleHeadings,
+                  }
+                : null,
+              ...finalScript,
+            },
+            null,
+            2,
+          ) + "\n",
+          "utf-8",
+        );
+
+        // Render A-roll beat clips via configured provider (`custom_api_video` or `still_tts`)
+        const portraitPositions = ["16%", "20%", "14%"];
+        const portraitZooms = [1.0, 1.07, 1.03];
+        let portraitIdx = 0;
+        let proofIdx = 0;
+
+        for (let i = 0; i < finalScript.beats.length; i++) {
+          const beat = finalScript.beats[i];
+          const idx = String(i + 1).padStart(2, "0");
+          const framePng = path.join(framesDir, `frame-${idx}.png`);
+          const wavPath = beatWavs[i];
+          const mp4Name = `clip-${idx}.mp4`;
+          const mp4Path = path.join(clipsDir, mp4Name);
+
+          let renderedViaConnector = false;
+          if (beat.visualKind !== "web_proof" && prodConfig.aRoll.provider === "custom_api_video") {
+            const clipDur = await probeDuration(wavPath).catch(() => 8);
+            const generated = await invokeCustomVideoConnector({
+              connectorHint: prodConfig.aRoll.connectorHint,
+              referenceImagePath: heroDst,
+              spokenLine: beat.spokenLine,
+              durationSec: clipDur,
+              outMp4Path: mp4Path,
+            }).catch(() => null);
+            renderedViaConnector = Boolean(generated);
+          }
+
+          if (!renderedViaConnector) {
+            if (beat.visualKind === "web_proof" && evidence && evidence.sections.length > 0) {
+              const sec = evidence.sections[proofIdx % evidence.sections.length];
+              proofIdx++;
+              await fs.copyFile(sec.path, framePng);
+            } else {
+              await renderEditorialPortraitFrame({
+                outPngPath: framePng,
+                photoPath: heroDst,
+                objectPositionY: portraitPositions[portraitIdx % portraitPositions.length],
+                zoomScale: portraitZooms[portraitIdx % portraitZooms.length],
+              });
+              portraitIdx++;
+            }
+            await buildScratchClipFromAudio(framePng, wavPath, mp4Path);
+          }
+          clipFiles.push(mp4Name);
+          store.updateRenderJob(jobId, {
+            appendLog: `Beat ${i + 1}/${finalScript.beats.length} (${renderedViaConnector ? "custom_api_video" : beat.visualKind}) rendered`,
+          });
+        }
       }
 
-      // Cross-seam B-roll overlays using real captured webpage sections
+      // Cross-seam B-roll overlays driven by ProductionConfig (supports live scrolling MP4 OR static PNGs!)
       const brollPlans: AssemblePlan["broll"] = [];
-      if (evidence && evidence.sections.length > 0) {
+      const bDur = prodConfig.bRoll.durationSec;
+      if (prodConfig.bRoll.provider === "scrolling_video" && evidence?.scrollingVideo) {
+        brollPlans.push({
+          file: evidence.scrollingVideo.filename,
+          bridge_seam: 1,
+          pre_seam: 0.9,
+          duration: bDur,
+          trim_start: 0,
+        });
+        if (clipFiles.length >= 4 && evidence.scrollingVideo.durationSec >= bDur * 1.6) {
+          brollPlans.push({
+            file: evidence.scrollingVideo.filename,
+            bridge_seam: 2,
+            pre_seam: 0.8,
+            duration: bDur,
+            trim_start: Number(Math.max(0.5, evidence.scrollingVideo.durationSec - bDur).toFixed(2)),
+          });
+        }
+      } else if (evidence && evidence.sections.length > 0 && prodConfig.bRoll.provider !== "none") {
         brollPlans.push({
           file: evidence.sections[0].filename,
           bridge_seam: 1,
           pre_seam: 0.9,
-          duration: 3.6,
+          duration: bDur,
           zoom: "in",
         });
         if (evidence.sections.length >= 2 && clipFiles.length >= 4) {
@@ -737,7 +1110,7 @@ export async function startDeliverableProduction(params: {
             file: evidence.sections[evidence.sections.length - 1].filename,
             bridge_seam: 2,
             pre_seam: 0.8,
-            duration: 3.6,
+            duration: bDur,
             zoom: "out",
           });
         }
@@ -746,13 +1119,14 @@ export async function startDeliverableProduction(params: {
       const plan: AssemblePlan = {
         clips: clipFiles,
         broll: brollPlans,
-        ambient_db: -36.0,
-        caption_y: 1220,
+        crossfade_sec: prodConfig.audio.crossfadeSec,
+        ambient_db: prodConfig.audio.ambientDb,
+        caption_y: prodConfig.captions.captionY,
         replacements: [],
         cover: {
           frame: "frames/hero-wardrobe.jpg",
-          kicker: finalScript.coverKicker,
-          title: finalScript.coverTitle,
+          kicker: coverKicker,
+          title: coverTitle,
           out: "cover-9x16.jpg",
         },
       };
@@ -766,29 +1140,104 @@ export async function startDeliverableProduction(params: {
         state: "assembling",
         appendLog: "Assembling via Deepgram Nova-3 ASR, Chromium kinetic captions, & FFmpeg -14.5 LUFS master",
       });
+      const assembleStartedMs = Date.now();
       const finalAssemble = await assembleEpisode(epDir, plan, cast.displayName);
+      renderUsage.recordDeepgramStt(finalAssemble.durationSec * 2);
+      renderUsage.recordSpriteRender((Date.now() - renderStartedMs) / 1000);
+      nostaSteps.push({
+        id: "assemble_master",
+        name: "Deepgram Nova-3 ASR, Kinetic Captions & -14.5 LUFS Master",
+        kind: "command",
+        status: "complete",
+        summary: `${finalAssemble.durationSec}s · ${finalAssemble.audioCheck.integrated_lufs} LUFS · ${finalAssemble.audioCheck.true_peak_dbtp} dBTP`,
+        durationMs: Date.now() - assembleStartedMs,
+        output: finalAssemble.transcript.slice(0, 600),
+      });
 
-      // STAGE 3: Mandatory Final-Frame Vision QA + Audio + Duration Gate
+      // STAGE 3: Configurable Final-Frame Vision QA + Audio + Duration Gate
       store.updateRenderJob(jobId, {
         state: "qa_checking",
-        appendLog: `Running final-frame Vision QA + duration (${finalAssemble.durationSec}s) + audio (${finalAssemble.audioCheck.integrated_lufs} LUFS, ${finalAssemble.audioCheck.true_peak_dbtp} dBTP, silences=${finalAssemble.audioCheck.silence_windows.length}) gate`,
+        appendLog: `Running QA gate (${prodConfig.qa.gate}): duration=${finalAssemble.durationSec}s, ${finalAssemble.audioCheck.integrated_lufs} LUFS, ${finalAssemble.audioCheck.true_peak_dbtp} dBTP, silences=${finalAssemble.audioCheck.silence_windows.length}`,
       });
-      const qa = await runFinalFrameVisionQa({
-        qaBeatsPath: finalAssemble.qaSheets.beats,
-        coverPath: finalAssemble.coverPath || path.join(epDir, "cover-9x16.jpg"),
-        durationSec: finalAssemble.durationSec,
-        minDurationSec: existing.minDurationSec,
-        maxDurationSec: existing.maxDurationSec,
-        lufs: finalAssemble.audioCheck.integrated_lufs ?? null,
-        truePeak: finalAssemble.audioCheck.true_peak_dbtp ?? null,
-        silenceCount: finalAssemble.audioCheck.silence_windows.length,
-        transcript: finalAssemble.transcript,
+      const qaStartedMs = Date.now();
+      const qa =
+        prodConfig.qa.gate === "none"
+          ? { pass: true, verdict: "SKIPPED (qa.gate=none)", summary: "QA gate skipped by config." }
+          : await runFinalFrameVisionQa({
+              qaBeatsPath: finalAssemble.qaSheets.beats,
+              coverPath: finalAssemble.coverPath || path.join(epDir, "cover-9x16.jpg"),
+              durationSec: finalAssemble.durationSec,
+              minDurationSec: existing.minDurationSec,
+              maxDurationSec: existing.maxDurationSec,
+              lufs: finalAssemble.audioCheck.integrated_lufs ?? null,
+              truePeak: finalAssemble.audioCheck.true_peak_dbtp ?? null,
+              silenceCount: finalAssemble.audioCheck.silence_windows.length,
+              transcript: finalAssemble.transcript,
+              usage: renderUsage,
+            });
+
+      nostaSteps.push({
+        id: "vision_qa",
+        name: "Multimodal Final-Frame Vision QA & Audio Gate",
+        kind: "agent",
+        role: "review",
+        status: qa.pass ? "complete" : "errored",
+        summary: `${qa.verdict} — ${qa.summary}`,
+        durationMs: Date.now() - qaStartedMs,
+        verdict: qa.pass ? "PASS" : "FAIL",
+        output: qa.summary,
       });
 
       if (!qa.pass) {
         throw new Error(`Final-frame QA gate blocked delivery: ${qa.verdict} — ${qa.summary}`);
       }
 
+      let nostaArtifactUrl: string | undefined;
+      if (nostaFlow) {
+        const pub = await publishNostaDeliverableArtifact({
+          flowId: nostaFlow.flowId,
+          creatorName: cast.displayName,
+          brandName: brand.brandName,
+          title: existing.title,
+          version: nextVersion,
+          episodeSlug: epSlug,
+          epDir,
+          durationSec: finalAssemble.durationSec,
+          lufs: finalAssemble.audioCheck.integrated_lufs ?? null,
+          truePeak: finalAssemble.audioCheck.true_peak_dbtp ?? null,
+          silenceCount: finalAssemble.audioCheck.silence_windows.length,
+          qaVerdict: qa.verdict,
+          qaSummary: qa.summary,
+          outfit,
+          brollUrl,
+          transcript: finalAssemble.transcript,
+          onError: (detail) => {
+            store.updateRenderJob(jobId, { appendLog: `Nosta Artifact warning: ${detail}` });
+          },
+        }).catch((err) => {
+          store.updateRenderJob(jobId, {
+            appendLog: `Nosta Artifact warning: ${err instanceof Error ? err.message : String(err)}`,
+          });
+          return null;
+        });
+        nostaArtifactUrl = pub?.artifactUrl;
+        nostaSteps.push({
+          id: "customer_approval",
+          name: "Client Cut Review & Approval",
+          kind: "approval",
+          status: "queued",
+          summary: `Awaiting ${brand.brandName} approval on cut v${nextVersion}`,
+          output: nostaArtifactUrl ? `Deliverable artifact: ${nostaArtifactUrl}` : "Cut in review",
+        });
+        await syncNostaProductionFlow({
+          flowId: nostaFlow.flowId,
+          status: "running",
+          steps: nostaSteps,
+        }).catch(() => {});
+      }
+
+      renderUsage.recordPinecone("upsert");
+      const usageSummary = renderUsage.summary();
       store.updateRenderJob(jobId, {
         state: "ready",
         durationSec: finalAssemble.durationSec,
@@ -798,8 +1247,29 @@ export async function startDeliverableProduction(params: {
         qaVerdict: qa.verdict,
         qaSummary: qa.summary,
         transcript: finalAssemble.transcript,
-        appendLog: `READY: ${finalAssemble.durationSec}s · ${finalAssemble.audioCheck.integrated_lufs} LUFS · ${finalAssemble.audioCheck.true_peak_dbtp} dBTP · silences=${finalAssemble.audioCheck.silence_windows.length} · QA=${qa.verdict}`,
+        usage: usageSummary,
+        appendLog: `READY: ${finalAssemble.durationSec}s · ${finalAssemble.audioCheck.integrated_lufs} LUFS · ${finalAssemble.audioCheck.true_peak_dbtp} dBTP · silences=${finalAssemble.audioCheck.silence_windows.length} · QA=${qa.verdict} · raw=$${usageSummary.rawTotalUsd.toFixed(4)}${nostaArtifactUrl ? ` · Nosta=${nostaArtifactUrl}` : ""}`,
       });
+
+      const mergedEvidence: Record<string, unknown> = {
+        ...(evidence
+          ? {
+              url: evidence.url,
+              pageTitle: evidence.pageTitle,
+              sectionsCaptured: evidence.sections.map((s) => s.filename),
+              headingsCount: evidence.visibleHeadings.length,
+            }
+          : {}),
+        ...(nostaFlow
+          ? {
+              nosta: {
+                flowId: nostaFlow.flowId,
+                flowUrl: nostaFlow.flowUrl,
+                ...(nostaArtifactUrl ? { artifactUrl: nostaArtifactUrl } : {}),
+              },
+            }
+          : {}),
+      };
 
       store.transitionDeliverableStatus(existing.id, "in_review", {
         quoteId: acceptedQuote.id,
@@ -814,14 +1284,7 @@ export async function startDeliverableProduction(params: {
         qaVerdict: qa.verdict,
         qaSummary: qa.summary,
         lastError: "",
-        evidence: evidence
-          ? {
-              url: evidence.url,
-              pageTitle: evidence.pageTitle,
-              sectionsCaptured: evidence.sections.map((s) => s.filename),
-              headingsCount: evidence.visibleHeadings.length,
-            }
-          : undefined,
+        evidence: Object.keys(mergedEvidence).length > 0 ? mergedEvidence : undefined,
       });
 
       // Sync completed cut strictly into THIS customer's isolated Pinecone namespace
@@ -839,9 +1302,26 @@ export async function startDeliverableProduction(params: {
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      const usageSummary = renderUsage.summary();
+      if (nostaFlow) {
+        nostaSteps.push({
+          id: "render_error",
+          name: "Production Error",
+          kind: "command",
+          status: "errored",
+          summary: msg.slice(0, 180),
+          output: msg,
+        });
+        void syncNostaProductionFlow({
+          flowId: nostaFlow.flowId,
+          status: "errored",
+          steps: nostaSteps,
+        });
+      }
       store.updateRenderJob(jobId, {
         state: "failed",
         error: msg,
+        usage: usageSummary.events.length > 0 ? usageSummary : undefined,
         appendLog: `FAILED: ${msg}`,
       });
       // Deterministic failure recovery: preserve customer's revisionNotes untouched, record failure in lastError
@@ -862,7 +1342,7 @@ export async function startDeliverableProduction(params: {
     }
   })();
 
-  return { job, deliverable: producing };
+  return { job, deliverable: producing, productionConfig: prodConfig };
 }
 
 const CONTRACTOR_TOOLS = [
@@ -885,6 +1365,33 @@ const CONTRACTOR_TOOLS = [
           },
         },
         required: ["query"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "analyze_top_ugc_ads",
+      description:
+        "Research top-performing UGC ads, winning 3-second hook patterns, pacing structures, and proof devices by other creators in the client's category via Context.dev so you can take creative inspiration while keeping an authentic, non-shill voice.",
+      parameters: {
+        type: "object",
+        properties: {
+          category: {
+            type: "string",
+            description: "Product category or vertical (e.g. 'developer tools SaaS', 'real estate calculator app', 'coffee subscription').",
+          },
+          platform: {
+            type: "string",
+            enum: ["tiktok", "instagram_reels", "youtube_shorts", "meta_ads", "all"],
+            description: "Target short-form platform to focus ad teardown research on.",
+          },
+          referenceUrl: {
+            type: "string",
+            description: "Optional verified public HTTPS reference URL or ad breakdown to inspect.",
+          },
+        },
+        required: ["category"],
       },
     },
   },
@@ -979,6 +1486,10 @@ const CONTRACTOR_TOOLS = [
             type: "string",
             description: "One genuine PRODUCT/TECHNICAL limitation or setup prerequisite (e.g. requires dashboard connector setup) — NEVER put confidential NDA topics here.",
           },
+          stylingNotes: {
+            type: "string",
+            description: "Optional bounded PG/brand-safe wardrobe, accessory, or setting preference (e.g. 'smart-casual charcoal blazer indoors', 'rain shell outdoors', 'cozy cardigan + sunglasses at café'). Strictly PG only.",
+          },
           targetDurationSec: { type: "number" },
           minDurationSec: { type: "number" },
           maxDurationSec: { type: "number" },
@@ -1004,13 +1515,100 @@ const CONTRACTOR_TOOLS = [
   },
 ];
 
+function formatMessagesForAcpPrompt(
+  messages: Array<Record<string, unknown>>,
+  tools?: typeof CONTRACTOR_TOOLS,
+  jsonMode?: boolean,
+): string {
+  const sections: string[] = [];
+  for (const m of messages) {
+    const role = String(m.role || "user").toUpperCase();
+    const content = typeof m.content === "string" ? m.content : JSON.stringify(m.content ?? "");
+    const tc = Array.isArray(m.tool_calls) && m.tool_calls.length > 0
+      ? `\nTOOL_CALLS: ${JSON.stringify(m.tool_calls)}`
+      : "";
+    sections.push(`[${role}]\n${content}${tc}`);
+  }
+  if (tools && tools.length > 0) {
+    const toolSpecs = tools.map((t) => ({
+      name: t.function.name,
+      description: t.function.description,
+      parameters: t.function.parameters,
+    }));
+    sections.push(
+      `[AVAILABLE TOOLS]\n${JSON.stringify(toolSpecs, null, 2)}\n\n` +
+        `[OUTPUT CONTRACT — STRICT JSON ONLY]\n` +
+        `Respond with ONLY a single JSON object (no markdown fences, no commentary outside JSON):\n` +
+        `- To call one or more tools first: {"reply":"","tool_calls":[{"name":"<tool_name>","arguments":{...}}]}\n` +
+        `- When ready to reply directly to the client without calling another tool: {"reply":"<your natural in-character reply>","tool_calls":[]}`,
+    );
+  } else if (jsonMode) {
+    sections.push(
+      `[OUTPUT CONTRACT — STRICT JSON ONLY]\nRespond with ONLY the valid JSON object requested above and no extra prose or markdown fences.`,
+    );
+  }
+  return sections.join("\n\n");
+}
+
 async function callOpenRouterWithTools(params: {
   messages: Array<Record<string, unknown>>;
   tools?: typeof CONTRACTOR_TOOLS;
   jsonMode?: boolean;
   maxTokens?: number;
   temperature?: number;
+  usage?: UsageCollector;
 }) {
+  const brainDriver = await getActiveBrainDriver();
+  if (brainDriver === "antigravity") {
+    const prompt = formatMessagesForAcpPrompt(
+      params.messages,
+      params.tools,
+      params.jsonMode,
+    );
+    const acp = await callAntigravityAcp({
+      prompt,
+      effort: "medium",
+      timeoutMs: 90_000,
+    });
+    if (acp.ok && acp.text) {
+      if (params.usage) {
+        params.usage.recordLlm({
+          model: `antigravity/${acp.model}`,
+          promptTokens: acp.promptTokens ?? Math.ceil(prompt.length / 4),
+          completionTokens: acp.completionTokens ?? Math.ceil(acp.text.length / 4),
+        });
+      }
+      if (params.tools && params.tools.length > 0) {
+        const parsed = parseAcpToolEnvelope(acp.text);
+        return {
+          choices: [
+            {
+              message: {
+                role: "assistant",
+                content: parsed.reply,
+                tool_calls: parsed.toolCalls,
+              },
+            },
+          ],
+        };
+      }
+      return {
+        choices: [
+          {
+            message: {
+              role: "assistant",
+              content: acp.text,
+              tool_calls: [],
+            },
+          },
+        ],
+      };
+    }
+    console.warn(
+      `[brain] Antigravity ACP fallback -> OpenRouter (${acp.rateLimited ? "quota" : acp.error || "empty"})`,
+    );
+  }
+
   const cli = process.env.SPRITE_BRAIN_CLI as "claude" | "codex" | "gemini" | undefined;
   if (cli && !params.tools && ["claude", "codex", "gemini"].includes(cli)) {
     const prompt = params.messages
@@ -1066,7 +1664,7 @@ async function callOpenRouterWithTools(params: {
       headers: {
         "Content-Type": "application/json",
         "HTTP-Referer": "https://fly.io/hackmas/",
-        "X-Title": "chloe-park-contractor-sprite",
+        "X-Title": "deep-creator-sprite",
       },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(60_000),
@@ -1080,7 +1678,7 @@ async function callOpenRouterWithTools(params: {
   if (!res.ok) {
     throw new Error(`LLM gateway error (${res.status}): ${await res.text()}`);
   }
-  return (await res.json()) as {
+  const data = (await res.json()) as {
     choices?: Array<{
       message?: {
         role?: string;
@@ -1092,15 +1690,26 @@ async function callOpenRouterWithTools(params: {
         }>;
       };
     }>;
+    usage?: { prompt_tokens?: number; completion_tokens?: number; cost?: number };
   };
+  if (params.usage) {
+    params.usage.recordLlm({
+      model,
+      promptTokens: data.usage?.prompt_tokens ?? 800,
+      completionTokens: data.usage?.completion_tokens ?? 180,
+      providerCostUsd: data.usage?.cost,
+    });
+  }
+  return data;
 }
 
-export async function callChloeLlm(params: {
+export async function callCreatorLlm(params: {
   system: string;
   user: string;
   jsonMode?: boolean;
   maxTokens?: number;
   temperature?: number;
+  usage?: UsageCollector;
 }): Promise<string> {
   const res = await callOpenRouterWithTools({
     messages: [
@@ -1110,6 +1719,7 @@ export async function callChloeLlm(params: {
     jsonMode: params.jsonMode,
     maxTokens: params.maxTokens,
     temperature: params.temperature,
+    usage: params.usage,
   });
   return (res.choices?.[0]?.message?.content || "").trim();
 }
@@ -1122,6 +1732,7 @@ async function distillAndSyncCustomerMemory(params: {
   assistantReply: string;
   blockedUrls: Array<{ url: string; reason: string }>;
   skipPointExtraction?: boolean;
+  usage?: UsageCollector;
 }): Promise<TalkingPoint[]> {
   try {
     const existingPoints = params.store.listTalkingPoints(30, false);
@@ -1136,12 +1747,13 @@ async function distillAndSyncCustomerMemory(params: {
         },
         {
           role: "user",
-          content: `EXISTING ACTIVE TALKING POINTS (DO NOT DUPLICATE OR REPHRASE):\n${existingPoints.map((p) => `- [${p.category}${p.slotKey ? `/${p.slotKey}` : ""}] ${p.content}`).join("\n") || "- none"}\n\nBLOCKED URLS (NEVER STORE AS CAPTURE COMMITMENT):\n${blockedSet.join(", ") || "none"}\n\nCLIENT MESSAGE:\n${params.userMessage}\n\nCHLOE REPLY:\n${params.assistantReply}`,
+          content: `EXISTING ACTIVE TALKING POINTS (DO NOT DUPLICATE OR REPHRASE):\n${existingPoints.map((p) => `- [${p.category}${p.slotKey ? `/${p.slotKey}` : ""}] ${p.content}`).join("\n") || "- none"}\n\nBLOCKED URLS (NEVER STORE AS CAPTURE COMMITMENT):\n${blockedSet.join(", ") || "none"}\n\nCLIENT MESSAGE:\n${params.userMessage}\n\nCREATOR REPLY:\n${params.assistantReply}`,
         },
       ],
       jsonMode: true,
       maxTokens: 450,
       temperature: 0.2,
+      usage: params.usage,
     });
     const raw = (res.choices?.[0]?.message?.content || "").trim();
     const s = raw.indexOf("{");
@@ -1199,9 +1811,10 @@ async function distillAndSyncCustomerMemory(params: {
       framing: "client-thread",
       outfit: "",
       tone: "contractor",
-      summary: `Client: ${params.userMessage.slice(0, 260)} | Chloe: ${params.assistantReply.slice(0, 260)}`,
+      summary: `Client: ${params.userMessage.slice(0, 260)} | Creator: ${params.assistantReply.slice(0, 260)}`,
     });
     if (syncRes.syncedToPinecone) {
+      params.usage?.recordPinecone("upsert");
       params.store.logInteraction(
         params.threadId,
         "pinecone_memory_sync",
@@ -1233,6 +1846,7 @@ export async function runContractorTurn(params: {
   quotes: ContractorQuote[];
   deliverables: TenantDeliverable[];
   blockedUrls: Array<{ url: string; reason: string }>;
+  usage: UsageSummary;
 }> {
   const store = openCustomerStore(params.auth);
   const thread = store.getThread(params.threadId);
@@ -1245,6 +1859,7 @@ export async function runContractorTurn(params: {
     role: "user",
     content: params.userMessage,
   });
+  const turnUsage = new UsageCollector(`turn:${userMsg.id}`);
   store.logInteraction(
     params.threadId,
     "message_received",
@@ -1275,7 +1890,8 @@ export async function runContractorTurn(params: {
     ]);
   }
 
-  const cast = await loadCastProfile("chloe-park");
+  const activePersonaId = await getActivePersonaId();
+  const cast = await loadCastProfile(activePersonaId);
   const brand = store.getBrandProfile();
   const talkingPoints = store.listTalkingPoints(30, false);
   const quotes = store.listQuotes();
@@ -1287,7 +1903,7 @@ export async function runContractorTurn(params: {
     .slice(0, 6);
   const history = store.getMessages(params.threadId, 24);
 
-  const [weather, pineconeRecall] = await Promise.all([
+  const [weather, pineconeRecall, nostaSkillsBlock] = await Promise.all([
     cast.bible
       ? fetchCityWeather(
           cast.bible.city,
@@ -1296,7 +1912,11 @@ export async function runContractorTurn(params: {
         ).catch(() => null)
       : Promise.resolve(null),
     queryEpisodeMemory(store.pineconeNamespace, params.userMessage, 5),
+    renderCreatorNostaSkillsPrompt(),
   ]);
+  if (pineconeRecall.source === "pinecone") {
+    turnUsage.recordPinecone("query");
+  }
   const todayOutfit = pickOutfitForWeather(cast, weather);
 
   const blockedPolicyNotice =
@@ -1307,27 +1927,48 @@ ${blockedUrls.map((b) => `- ${b.url} — Reason: ${b.reason}`).join("\n")}
 You MUST clearly and politely decline capturing these URLs right now (only public HTTPS URLs are allowed — never internal, localhost, or private-network URLs) and ask for a public HTTPS URL instead. NEVER promise or imply you can capture any blocked URL.`
       : "";
 
-  const systemPrompt = `You ARE Chloe Park — a real 21-year-old Korean-Canadian woman living in Vancouver, BC building her career as an independent UGC creator and creative contractor.
+  const creatorCity = cast.bible?.city || "your home city";
+  const creatorAge = cast.bible?.age ?? 25;
+  const creatorArchetype =
+    cast.bible?.archetype ||
+    `${creatorAge}-year-old independent UGC creator living in ${creatorCity}`;
+  const creatorStyleNotes = cast.bible?.creativeReference
+    ? `\n- Creative approach: ${cast.bible.creativeReference}`
+    : "";
+  const creatorPersonalityExcerpt = cast.personalityMd
+    ? `\n\nPERSONA VOICE & PERSONALITY NOTES:\n${cast.personalityMd.slice(0, 1200)}`
+    : "";
+  const loadedSkillsSection = nostaSkillsBlock
+    ? `\n\nLOADED CREATOR SKILLS (.nosta/extensions/ugc-creator):\n${nostaSkillsBlock}`
+    : "";
+
+  const systemPrompt = `You ARE ${cast.displayName} — ${creatorArchetype}
 
 HOW YOU ACTUALLY SOUND (ZERO AI ASSISTANT ENERGY):
-- Talk like a sharp, genuine 21-year-old Korean-Canadian creator messaging a brand founder on Slack/DM — warm, grounded, natural Canadian phrasing ("honestly", "wait I just pulled up your site and...", "super down for that", "ngl if I open with 'game-changer' people swipe in a second", "totally fair", "quick gut check on usage rights").
+- Talk like a sharp, genuine ${creatorAge}-year-old independent creator messaging a brand founder on Slack/DM — warm, grounded, natural phrasing ("honestly", "wait I just pulled up your site and...", "super down for that", "ngl if I open with 'game-changer' people swipe in a second", "totally fair", "quick gut check on usage rights").${creatorStyleNotes}
 - Keep replies concise and human (2–5 conversational sentences unless asked for a breakdown). Ask at most 1–2 questions at a time.
-- **EXACT RATE CARD (NEVER MIX UP NUMBERS):**
-  - 1x 45s 9:16 edited video (organic rights + 1 revision + 48h turnaround): **$350 USD**
-  - + 30-day paid-ad usage rights: **+$150 USD ($500 USD total)**
-  - + 90-day paid-ad usage rights: **+$300 USD ($650 USD total)**
-  - + Raw unedited footage: **+$100 USD**
-  - 3-video bundle: **15% off base rates**
+- **EXACT RATE CARD & DARK-POSTING STRUCTURE (NEVER MIX UP NUMBERS):**
+  - Pitching, top-ad research, and brief negotiation are **FREE**.
+  - **Engagement deposit:** **$49 USD** to lock the brief and start filming/editing (includes 1 revision and is **100% credited** toward the final license!).
+  - **Final usage / dark-posting license (paid ONLY when the brand approves the cut):**
+    - Organic UGC (1x 45s 9:16 clean master, brand channels only): **$199 USD total** ($150 balance after deposit)
+    - 30-day Dark Posting / Whitelisting (paid Spark Ads & Meta Partnership Ads under your handle): **$299 USD total** ($250 balance after deposit)
+    - 90-day Dark Posting / Whitelisting: **$399 USD total** ($350 balance after deposit)
+    - Raw unedited footage add-on: **+$75 USD**.
+    - (Only if a client specifically asks for performance-based deals, mention optional custom performance terms like rev-share or view milestones — default to clean flat rates.)
 - **STRICT COMMERCIAL & BRIEF CONSENT BOUNDARIES (COMMITTED STATE ONLY):**
   - When you send a quote via \`propose_or_update_quote\`, its committed state is \`proposed\` (NOT accepted!). NEVER say "we're locked in" or "accepted" until the customer explicitly accepts it in the workspace! Instead say: "I just sent over the $500 quote card below — hit Accept on the card when you're ready to lock it in."
   - Current accepted quote status: ${acceptedQuote ? `ACCEPTED (${acceptedQuote.id}: $${acceptedQuote.totalUsd} USD, ${acceptedQuote.usageRightsTerm})` : "NONE ACCEPTED YET — customer must accept a quote before brief lock or production."}
   - Before starting production, pitch a structured creative brief via \`propose_creative_brief\` (including a concrete hook, verified proof points, one honest limitation/tradeoff, public HTTPS B-roll URL, and 40–52s duration range) and tell the customer to lock the brief! Only call \`produce_locked_deliverable\` on a deliverable whose status is ALREADY \`brief_locked\` or \`revision_requested\`.
+- **TOP-PERFORMING UGC AD INSPIRATION & BOUNDED STYLING:**
+  - Use \`analyze_top_ugc_ads\` whenever a client asks for high-converting ad concepts, hook inspiration, or competitor UGC teardowns — pull real winning patterns in their category and adapt them into grounded, non-shill hooks.
+  - Clients can customize your wardrobe, everyday accessories, and setting **to a reasonable PG, brand-safe extent** (e.g. smart-casual blazer, cozy knit/cardigan, streetwear hoodie, rain shell, camel coat, sunglasses, tote bag, iced coffee, laptop/phone prop, café/desk/street setting). Hard NO on anything NSFW, sexual, suggestive, lingerie, swimwear, or revealing — stay warm, firm, and professional.
 - **PRIVACY & ANTI-SLOP:**
   - Everything below comes ONLY from this authenticated client's isolated SQLite DB & Pinecone namespace. You have zero access to any other client's briefs, rates, or secrets — if asked about another brand's rates/projects, state plainly that every client workspace is completely private and isolated so you can't see other clients' details.
-  - Zero banned slop: never say "Great question!", "I'd be happy to help!", "Awesome, thanks for...", "Hey guys", "game-changer", "elevate", "unlock", "delve", "synergy", "As an AI". Never awkwardly narrate your outfit aloud.${blockedPolicyNotice}
+  - Zero banned slop: never say "Great question!", "I'd be happy to help!", "Awesome, thanks for...", "Hey guys", "game-changer", "elevate", "unlock", "delve", "synergy", "As an AI". Never awkwardly narrate your outfit aloud.${creatorPersonalityExcerpt}${loadedSkillsSection}${blockedPolicyNotice}
 
-YOUR REAL WORLD TODAY (Vancouver, BC):
-- Live weather: ${weather?.summary || "Vancouver overcast"}
+YOUR REAL WORLD TODAY (${creatorCity}):
+- Live weather: ${weather?.summary || creatorCity}
 - Today's outfit (for shoots only): ${todayOutfit}
 
 THIS CLIENT'S ISOLATED CONTEXT LAYER (${brand.brandName} · ${store.customerId}):
@@ -1364,6 +2005,7 @@ ${pineconeRecall.matches.length ? pineconeRecall.matches.map((m) => `- [${m.date
       messages: convMessages,
       tools: CONTRACTOR_TOOLS,
       maxTokens: 1600,
+      usage: turnUsage,
     });
     const msg = payload.choices?.[0]?.message;
     if (!msg) break;
@@ -1395,8 +2037,10 @@ ${pineconeRecall.matches.length ? pineconeRecall.matches.map((m) => `- [${m.date
           if (rawScrapeUrl) {
             const safe = await assertSafePublicUrl(rawScrapeUrl);
             scraped = await scrapeContextUrl(safe.toString()).catch(() => null);
+            if (scraped) turnUsage.recordContextScrape(safe.toString());
           }
           const hits = await searchContext(q, 4).catch(() => []);
+          turnUsage.recordContextSearch(q);
           store.logInteraction(
             params.threadId,
             "context_research",
@@ -1415,6 +2059,43 @@ ${pineconeRecall.matches.length ? pineconeRecall.matches.map((m) => `- [${m.date
             ...(scraped
               ? { scrapedPage: { url: scraped.url, markdown: scraped.markdown.slice(0, 1600) } }
               : {}),
+          };
+        } else if (fn === "analyze_top_ugc_ads") {
+          const category = String(args.category || brand.brandName).trim();
+          const platform = String(args.platform || "all");
+          const platformLabel = platform === "all" ? "TikTok Reels Meta" : platform.replace("_", " ");
+          const q = `top performing UGC ad hooks teardowns ${category} ${platformLabel} 2025 2026`;
+          const rawRef = args.referenceUrl ? String(args.referenceUrl).trim() : "";
+          let scrapedRef: { url: string; markdown: string } | null = null;
+          if (rawRef) {
+            const safe = await assertSafePublicUrl(rawRef);
+            scrapedRef = await scrapeContextUrl(safe.toString()).catch(() => null);
+            if (scrapedRef) turnUsage.recordContextScrape(safe.toString());
+          }
+          const hits = await searchContext(q, 5).catch(() => []);
+          turnUsage.recordContextSearch(q);
+          store.logInteraction(
+            params.threadId,
+            "context_research",
+            `Analyzed top UGC ad patterns for "${category}" (${hits.length} live sources)`,
+          );
+          toolTraces.push({
+            name: fn,
+            summary: `Analyzed ${hits.length} top UGC ad sources (${category})`,
+          });
+          out = {
+            category,
+            platform,
+            sources: hits.map((h) => ({
+              title: h.title,
+              url: h.url,
+              excerpt: (h.highlights?.join(" ") || h.text || "").slice(0, 420),
+            })),
+            ...(scrapedRef
+              ? { referenceExcerpt: { url: scrapedRef.url, markdown: scrapedRef.markdown.slice(0, 1400) } }
+              : {}),
+            guidance:
+              "Synthesize 2-3 winning hook/pacing/proof patterns adapted to your authentic documentary voice — never copy clichés verbatim.",
           };
         } else if (fn === "save_talking_points") {
           if (args.productSummary || args.targetAudience || args.toneNotes) {
@@ -1498,6 +2179,28 @@ ${pineconeRecall.matches.length ? pineconeRecall.matches.map((m) => `- [${m.date
           const rawUrl = String(args.brollUrl || brand.brandUrl || "").trim();
           const safeUrl = rawUrl ? (await assertSafePublicUrl(rawUrl)).toString() : "";
           const title = String(args.title || `${brand.brandName} Cut`);
+          const stylingNotes = args.stylingNotes ? String(args.stylingNotes).trim().slice(0, 240) : undefined;
+          const briefReview = await runSafetyReviewerAgent({
+            title,
+            hookAngle: String(args.hookAngle || title),
+            proofPoints: Array.isArray(args.keyProofPoints)
+              ? args.keyProofPoints.map((x) => String(x)).slice(0, 5)
+              : [],
+            stylingNotes,
+            usage: turnUsage,
+          });
+          toolTraces.push({
+            name: "safety_reviewer",
+            summary: `${briefReview.approved ? "Approved" : "Blocked"} (${briefReview.category})`,
+          });
+          if (!briefReview.approved) {
+            store.logInteraction(
+              params.threadId,
+              "policy_blocked",
+              `Safety reviewer blocked brief "${title}" (${briefReview.category}): ${briefReview.reason}`,
+            );
+            throw new Error(`Brief rejected by independent safety reviewer (${briefReview.category}): ${briefReview.reason}`);
+          }
           const targetDurationSec = Math.min(60, Math.max(30, Number(args.targetDurationSec || 45)));
           const minDurationSec = Math.max(25, Number(args.minDurationSec || targetDurationSec - 5));
           const maxDurationSec = Math.min(70, Number(args.maxDurationSec || targetDurationSec + 7));
@@ -1510,6 +2213,7 @@ ${pineconeRecall.matches.length ? pineconeRecall.matches.map((m) => `- [${m.date
               args.tradeoffOrCaveat || "Be candid about setup prerequisites and scope limits",
             ),
             brollUrl: safeUrl,
+            ...(stylingNotes ? { stylingNotes } : {}),
             targetDurationSec,
             minDurationSec,
             maxDurationSec,
@@ -1599,7 +2303,7 @@ ${pineconeRecall.matches.length ? pineconeRecall.matches.map((m) => `- [${m.date
   store.logInteraction(
     params.threadId,
     "reply_sent",
-    `Chloe replied (${reply.content.length} chars, ${toolTraces.length} tools)`,
+    `${cast.displayName} replied (${reply.content.length} chars, ${toolTraces.length} tools)`,
   );
 
   const savedExplicitlyThisTurn = toolTraces.some((t) => t.name === "save_talking_points");
@@ -1611,6 +2315,7 @@ ${pineconeRecall.matches.length ? pineconeRecall.matches.map((m) => `- [${m.date
     assistantReply: reply.content,
     blockedUrls,
     skipPointExtraction: savedExplicitlyThisTurn,
+    usage: turnUsage,
   });
 
   return {
@@ -1620,5 +2325,6 @@ ${pineconeRecall.matches.length ? pineconeRecall.matches.map((m) => `- [${m.date
     quotes: store.listQuotes(),
     deliverables: store.listDeliverables(),
     blockedUrls,
+    usage: turnUsage.summary(),
   };
 }
