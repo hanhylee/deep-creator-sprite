@@ -498,7 +498,9 @@ describe("Deterministic Multi-Tenant Privacy, Contractor Lifecycle & Recovery", 
     });
     const textA = (mcpA.json.result as { content: Array<{ text: string }> }).content[0].text;
     expect(textA).toContain("SECRET_ALPHA_777");
-    expect(textA).toContain(`cust:${customerIdA}`);
+    expect(textA).toContain(customerIdA);
+    expect(textA.toLowerCase()).not.toContain("pinecone");
+    expect(textA.toLowerCase()).not.toContain("sqlite");
 
     const mcpB = await reqJson("/mcp", {
       method: "POST",
@@ -507,7 +509,9 @@ describe("Deterministic Multi-Tenant Privacy, Contractor Lifecycle & Recovery", 
     });
     const textB = (mcpB.json.result as { content: Array<{ text: string }> }).content[0].text;
     expect(textB).not.toContain("SECRET_ALPHA_777");
-    expect(textB).toContain(`cust:${customerIdB}`);
+    expect(textB).toContain(customerIdB);
+    expect(textB.toLowerCase()).not.toContain("pinecone");
+    expect(textB.toLowerCase()).not.toContain("sqlite");
 
     // Revoke tokenB
     expect((await reqJson("/api/auth/logout", { method: "POST", token: tokenB })).status).toBe(200);
@@ -1343,5 +1347,206 @@ describe("Deterministic Multi-Tenant Privacy, Contractor Lifecycle & Recovery", 
     expect(sanitized.SESSION_SIGNING_SECRET).toBeUndefined();
     expect(sanitized.SPRITE_GATEWAY_SECRET).toBeUndefined();
     expect(sanitized.RANDOM_API_KEY).toBeUndefined();
+  });
+
+  test("MCP brand surface role-filters owner_* tools, scrubs internal jargon, handles Streamable HTTP notifications/ping, and exposes optional PUBLIC_WORKSPACE_URL", async () => {
+    const expectedBrandTools = [
+      "get_creator_profile",
+      "list_my_threads",
+      "talk_to_creator",
+      "get_my_context_layer",
+      "get_my_render_job",
+    ];
+    const forbiddenJargon = ["sqlite", "pinecone", "sprite", "cast bible", "fly.io"];
+
+    // 1. Non-owner (both unauthenticated and customer-authenticated) GET /mcp & tools/list return ONLY 5 brand tools and zero internal jargon
+    for (const authOpts of [{}, { token: tokenA }]) {
+      const getRes = await reqJson("/mcp", authOpts);
+      expect(getRes.status).toBe(200);
+      expect(getRes.json.name).toBe("creator-studio-mcp");
+      expect(getRes.json.protocolVersion).toBe("2025-06-18");
+      const getTools = getRes.json.tools as string[];
+      expect(getTools).toEqual(expectedBrandTools);
+      expect(getTools.some((t) => t.startsWith("owner_"))).toBe(false);
+      for (const term of forbiddenJargon) {
+        expect(getRes.text.toLowerCase()).not.toContain(term);
+      }
+
+      const listRes = await reqJson("/mcp", {
+        method: "POST",
+        ...authOpts,
+        body: { jsonrpc: "2.0", id: 201, method: "tools/list" },
+      });
+      expect(listRes.status).toBe(200);
+      const listTools = (listRes.json.result as { tools: Array<{ name: string }> }).tools;
+      expect(listTools.map((t) => t.name)).toEqual(expectedBrandTools);
+      expect(listTools.some((t) => t.name.startsWith("owner_"))).toBe(false);
+      for (const term of forbiddenJargon) {
+        expect(listRes.text.toLowerCase()).not.toContain(term);
+      }
+    }
+
+    // Customer-visible tool payloads also scrub internal jargon
+    const profileCall = await reqJson("/mcp", {
+      method: "POST",
+      body: {
+        jsonrpc: "2.0",
+        id: 202,
+        method: "tools/call",
+        params: { name: "get_creator_profile", arguments: {} },
+      },
+    });
+    const threadsCall = await reqJson("/mcp", {
+      method: "POST",
+      token: tokenA,
+      body: {
+        jsonrpc: "2.0",
+        id: 203,
+        method: "tools/call",
+        params: { name: "list_my_threads", arguments: {} },
+      },
+    });
+    for (const payloadText of [profileCall.text, threadsCall.text]) {
+      for (const term of forbiddenJargon) {
+        expect(payloadText.toLowerCase()).not.toContain(term);
+      }
+    }
+
+    // 2. Owner GET /mcp & tools/list return all 9 tools
+    const ownerTok = await getOwnerToken();
+    const ownerGet = await reqJson("/mcp", {
+      headers: { "X-Owner-Token": ownerTok },
+    });
+    expect(ownerGet.status).toBe(200);
+    expect((ownerGet.json.tools as string[]).length).toBe(9);
+    expect((ownerGet.json.tools as string[]).filter((t) => t.startsWith("owner_")).length).toBe(4);
+
+    const ownerList = await reqJson("/mcp", {
+      method: "POST",
+      headers: { "X-Owner-Token": ownerTok },
+      body: { jsonrpc: "2.0", id: 204, method: "tools/list" },
+    });
+    expect(ownerList.status).toBe(200);
+    const ownerListTools = (ownerList.json.result as { tools: Array<{ name: string }> }).tools;
+    expect(ownerListTools.length).toBe(9);
+    expect(ownerListTools.filter((t) => t.name.startsWith("owner_")).length).toBe(4);
+
+    // 3. initialize echoes 2025-06-18 / 2025-03-26, defaults to 2025-06-18, and returns generic serverInfo.name (or MCP_SERVER_NAME)
+    const initDefault = await reqJson("/mcp", {
+      method: "POST",
+      body: { jsonrpc: "2.0", id: 205, method: "initialize", params: {} },
+    });
+    expect(initDefault.status).toBe(200);
+    const initDefaultRes = initDefault.json.result as {
+      protocolVersion: string;
+      serverInfo: { name: string; version: string };
+    };
+    expect(initDefaultRes.protocolVersion).toBe("2025-06-18");
+    expect(initDefaultRes.serverInfo.name).toBe("creator-studio-mcp");
+
+    const init20250618 = await reqJson("/mcp", {
+      method: "POST",
+      body: {
+        jsonrpc: "2.0",
+        id: 206,
+        method: "initialize",
+        params: { protocolVersion: "2025-06-18" },
+      },
+    });
+    expect((init20250618.json.result as { protocolVersion: string }).protocolVersion).toBe("2025-06-18");
+
+    const init20250326 = await reqJson("/mcp", {
+      method: "POST",
+      body: {
+        jsonrpc: "2.0",
+        id: 207,
+        method: "initialize",
+        params: { protocolVersion: "2025-03-26" },
+      },
+    });
+    expect((init20250326.json.result as { protocolVersion: string }).protocolVersion).toBe("2025-03-26");
+
+    const get20250326 = await reqJson("/mcp", {
+      headers: { "MCP-Protocol-Version": "2025-03-26" },
+    });
+    expect(get20250326.json.protocolVersion).toBe("2025-03-26");
+
+    const prevServerName = process.env.MCP_SERVER_NAME;
+    process.env.MCP_SERVER_NAME = "custom-studio-mcp";
+    try {
+      const initCustom = await reqJson("/mcp", {
+        method: "POST",
+        body: { jsonrpc: "2.0", id: 208, method: "initialize", params: {} },
+      });
+      expect(
+        (initCustom.json.result as { serverInfo: { name: string } }).serverInfo.name,
+      ).toBe("custom-studio-mcp");
+      const getCustom = await reqJson("/mcp");
+      expect(getCustom.json.name).toBe("custom-studio-mcp");
+    } finally {
+      if (prevServerName === undefined) delete process.env.MCP_SERVER_NAME;
+      else process.env.MCP_SERVER_NAME = prevServerName;
+    }
+
+    // 4. notifications/* (no id) returns 202 empty body; ping (with id) returns 200 JSON-RPC result
+    const notifInit = await reqJson("/mcp", {
+      method: "POST",
+      body: { jsonrpc: "2.0", method: "notifications/initialized" },
+    });
+    expect(notifInit.status).toBe(202);
+    expect(notifInit.text).toBe("");
+
+    const notifCancel = await reqJson("/mcp", {
+      method: "POST",
+      body: { jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 1 } },
+    });
+    expect(notifCancel.status).toBe(202);
+    expect(notifCancel.text).toBe("");
+
+    const pingRes = await reqJson("/mcp", {
+      method: "POST",
+      body: { jsonrpc: "2.0", id: 209, method: "ping" },
+    });
+    expect(pingRes.status).toBe(200);
+    expect(pingRes.json).toEqual({ jsonrpc: "2.0", id: 209, result: {} });
+
+    // 5. PUBLIC_WORKSPACE_URL appears in get_my_context_layer when configured and is omitted when unset
+    const prevWorkspaceUrl = process.env.PUBLIC_WORKSPACE_URL;
+    delete process.env.PUBLIC_WORKSPACE_URL;
+    try {
+      const ctxUnset = await reqJson("/mcp", {
+        method: "POST",
+        token: tokenA,
+        body: {
+          jsonrpc: "2.0",
+          id: 210,
+          method: "tools/call",
+          params: { name: "get_my_context_layer", arguments: {} },
+        },
+      });
+      const parsedUnset = JSON.parse(
+        (ctxUnset.json.result as { content: Array<{ text: string }> }).content[0].text,
+      ) as Record<string, unknown>;
+      expect("workspaceUrl" in parsedUnset).toBe(false);
+
+      process.env.PUBLIC_WORKSPACE_URL = "https://studio.example.com/app";
+      const ctxSet = await reqJson("/mcp", {
+        method: "POST",
+        token: tokenA,
+        body: {
+          jsonrpc: "2.0",
+          id: 211,
+          method: "tools/call",
+          params: { name: "get_my_context_layer", arguments: {} },
+        },
+      });
+      const parsedSet = JSON.parse(
+        (ctxSet.json.result as { content: Array<{ text: string }> }).content[0].text,
+      ) as Record<string, unknown>;
+      expect(parsedSet.workspaceUrl).toBe("https://studio.example.com/app");
+    } finally {
+      if (prevWorkspaceUrl === undefined) delete process.env.PUBLIC_WORKSPACE_URL;
+      else process.env.PUBLIC_WORKSPACE_URL = prevWorkspaceUrl;
+    }
   });
 });
