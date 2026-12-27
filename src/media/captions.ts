@@ -357,8 +357,197 @@ export interface MultiSectionWebCapture {
     path: string;
     scrollLabel: string;
   }>;
+  scrollingVideo?: {
+    filename: string;
+    path: string;
+    durationSec: number;
+  };
   visibleHeadings: string[];
   visibleExcerpt: string;
+}
+
+/**
+ * Capture a chrome-free 9:16 smooth-scrolling mobile Playwright walkthrough video (MP4)
+ * PLUS heading-snapped section screenshots under the exact same DNS-verified HTTPS SSRF guard.
+ */
+export async function captureScrollingWebBroll(params: {
+  url: string;
+  outDir: string;
+  maxSections?: number;
+  durationSec?: number;
+}): Promise<MultiSectionWebCapture> {
+  const safeUrl = await assertSafePublicUrl(params.url);
+  await fs.mkdir(params.outDir, { recursive: true });
+  const rawVideoDir = path.join(params.outDir, ".raw-video");
+  await fs.mkdir(rawVideoDir, { recursive: true });
+
+  const browser = await (await getChromium()).launch({ headless: true });
+  let rawVideoPath: string | null = null;
+  let pageTitle = "";
+  let finalUrl = safeUrl.toString();
+  let visibleHeadings: string[] = [];
+  let visibleExcerpt = "";
+  const sections: MultiSectionWebCapture["sections"] = [];
+
+  try {
+    const context = await browser.newContext({
+      viewport: { width: 540, height: 960 },
+      deviceScaleFactor: 1,
+      recordVideo: {
+        dir: rawVideoDir,
+        size: { width: 540, height: 960 },
+      },
+      userAgent:
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
+    });
+    const page = await context.newPage();
+    await attachPublicHttpsRouteGuard(page);
+    await page.goto(safeUrl.toString(), {
+      waitUntil: "domcontentloaded",
+      timeout: 22_000,
+    });
+    await assertSafePublicUrl(page.url());
+    finalUrl = page.url();
+    await page.waitForTimeout(900);
+    await page.addStyleTag({
+      content: `
+        header, nav, footer, [role="banner"], [role="navigation"], [role="contentinfo"],
+        .cookie-banner, #cookie-banner, .navbar, .site-header, .site-footer {
+          display: none !important;
+        }
+        body { padding-top: 24px !important; }
+      `,
+    });
+
+    pageTitle = await page.title();
+    const extracted = await page.evaluate(() => {
+      const headingEls = Array.from(document.querySelectorAll("h1, h2, h3"));
+      const headings = headingEls
+        .map((el) => (el.textContent || "").replace(/\s+/g, " ").trim())
+        .filter((t) => t.length >= 4 && t.length <= 140)
+        .slice(0, 12);
+      const headingOffsets = headingEls
+        .map((el) => Math.round(el.getBoundingClientRect().top + window.scrollY))
+        .filter((y) => y >= 0);
+      const bodyText = (document.body?.innerText || "")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 2600);
+      const scrollHeight = Math.max(
+        document.body?.scrollHeight || 960,
+        document.documentElement?.scrollHeight || 960,
+      );
+      return { headings, headingOffsets, bodyText, scrollHeight };
+    });
+    visibleHeadings = extracted.headings;
+    visibleExcerpt = extracted.bodyText;
+
+    const want = Math.min(3, Math.max(1, params.maxSections ?? 3));
+    const maxScroll = Math.max(0, extracted.scrollHeight - 960);
+    const ratios = maxScroll < 300 ? [0] : want === 2 ? [0, 0.45] : [0, 0.34, 0.68];
+    const labels = ["hero-top", "mid-details", "lower-proof"];
+
+    // Capture top frame then smoothly scroll through each key heading section while recording
+    for (let i = 0; i < ratios.length; i++) {
+      let targetY = Math.round(maxScroll * ratios[i]);
+      if (i > 0 && extracted.headingOffsets.length > 0) {
+        const nearest = extracted.headingOffsets.reduce((best, cur) =>
+          Math.abs(cur - targetY) < Math.abs(best - targetY) ? cur : best,
+        );
+        if (Math.abs(nearest - targetY) < 420) {
+          targetY = Math.min(maxScroll, Math.max(0, nearest - 28));
+        }
+      }
+      if (i > 0) {
+        await page.evaluate(
+          async ({ toY }) => {
+            const fromY = window.scrollY;
+            const steps = 18;
+            for (let s = 1; s <= steps; s++) {
+              const p = s / steps;
+              const eased = p < 0.5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2;
+              window.scrollTo(0, Math.round(fromY + (toY - fromY) * eased));
+              await new Promise((r) => setTimeout(r, 45));
+            }
+          },
+          { toY: targetY },
+        );
+      }
+      await page.waitForTimeout(750);
+      const filename = `broll-${String(i + 1).padStart(2, "0")}-${labels[i] || "view"}.png`;
+      const outPath = path.join(params.outDir, filename);
+      await page.screenshot({ path: outPath, fullPage: false });
+      sections.push({
+        filename,
+        path: outPath,
+        scrollLabel: labels[i] || `section-${i + 1}`,
+      });
+    }
+
+    const vid = page.video();
+    await context.close();
+    if (vid) {
+      rawVideoPath = await vid.path();
+    }
+  } finally {
+    await browser.close();
+  }
+
+  let scrollingVideo: MultiSectionWebCapture["scrollingVideo"];
+  if (rawVideoPath) {
+    const outMp4Name = "broll-live-walkthrough.mp4";
+    const outMp4Path = path.join(params.outDir, outMp4Name);
+    const { spawn } = await import("node:child_process");
+    const targetDur = Math.max(3, Math.min(12, params.durationSec ?? 6));
+    const exitCode = await new Promise<number>((resolve) => {
+      const proc = spawn(
+        "ffmpeg",
+        [
+          "-y",
+          "-v",
+          "error",
+          "-ss",
+          "0.8",
+          "-i",
+          rawVideoPath!,
+          "-t",
+          String(targetDur),
+          "-vf",
+          "scale=1080:1920:force_original_aspect_ratio=increase:flags=lanczos,crop=1080:1920,fps=30,format=yuv420p",
+          "-an",
+          "-c:v",
+          "libx264",
+          "-preset",
+          "veryfast",
+          "-crf",
+          "20",
+          "-movflags",
+          "+faststart",
+          outMp4Path,
+        ],
+        { stdio: "ignore" },
+      );
+      proc.on("close", (code) => resolve(code ?? 1));
+      proc.on("error", () => resolve(1));
+    });
+    if (exitCode === 0) {
+      scrollingVideo = {
+        filename: outMp4Name,
+        path: outMp4Path,
+        durationSec: targetDur,
+      };
+    }
+  }
+  await fs.rm(rawVideoDir, { recursive: true, force: true }).catch(() => {});
+
+  return {
+    url: finalUrl,
+    pageTitle,
+    sections,
+    scrollingVideo,
+    visibleHeadings,
+    visibleExcerpt,
+  };
 }
 
 /**

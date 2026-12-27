@@ -47,6 +47,10 @@ import { queryEpisodeMemory } from "../connectors/services.ts";
 import { handleMcpRequest } from "../mcp/server.ts";
 import { runProc } from "../media/assembler.ts";
 import {
+  resolveProductionConfig,
+  type PartialProductionConfig,
+} from "../media/pipeline.ts";
+import {
   CAST_ROOT,
   fetchCityWeather,
   getActivePersonaId,
@@ -193,10 +197,11 @@ export async function handleRequest(req: Request): Promise<Response> {
         detail: "unavailable",
       }));
       const activePersonaId = await getActivePersonaId();
-      const [brainDriver, antigravity, nosta] = await Promise.all([
+      const [brainDriver, antigravity, nosta, productionConfig] = await Promise.all([
         getActiveBrainDriver(),
         getAntigravityStatus(),
         checkNostaConnector(),
+        resolveProductionConfig({ castDir: path.join(CAST_ROOT, activePersonaId) }),
       ]);
       return json({
         status: "ok",
@@ -207,6 +212,7 @@ export async function handleRequest(req: Request): Promise<Response> {
           antigravity,
         },
         nosta,
+        productionConfig,
         zeroSecretsOnSprite: true,
         deterministicTenantIsolation: true,
         isolationModel: {
@@ -800,12 +806,14 @@ export async function handleRequest(req: Request): Promise<Response> {
         const did = safeSegment(delProdMatch[1]);
         const body = (await req.json().catch(() => ({}))) as {
           revisionNotes?: string;
+          productionConfig?: PartialProductionConfig;
         };
         try {
           const started = await startDeliverableProduction({
             auth,
             deliverableId: did,
             revisionNotesOverride: body.revisionNotes,
+            productionConfig: body.productionConfig,
           });
           if (store.getThread(started.deliverable.threadId)) {
             store.appendMessage({
@@ -964,6 +972,88 @@ export async function handleRequest(req: Request): Promise<Response> {
         return json({ error: "Owner token required" }, 403);
       }
       return json({ ok: await deleteRoutine(safeSegment(rtnMatch[1])) });
+    }
+
+    if (pathname === "/api/owner/production-config" && req.method === "GET") {
+      if (!(await authenticateOwner(req))) {
+        return json({ error: "Owner token required" }, 403);
+      }
+      const activePersonaId = await getActivePersonaId();
+      const productionConfig = await resolveProductionConfig({
+        castDir: path.join(CAST_ROOT, activePersonaId),
+      });
+      return json({ activePersonaId, productionConfig });
+    }
+
+    const ownerClipMatch = pathname.match(
+      /^\/api\/owner\/tenants\/([^/]+)\/deliverables\/([^/]+)\/clips$/,
+    );
+    if (ownerClipMatch && req.method === "POST") {
+      if (!(await authenticateOwner(req))) {
+        return json({ error: "Owner token required" }, 403);
+      }
+      const cid = safeSegment(ownerClipMatch[1]);
+      const did = safeSegment(ownerClipMatch[2]);
+      const filename = safeSegment(url.searchParams.get("filename") || "clip-01.mp4");
+      if (!/^[a-zA-Z0-9._-]+\.mp4$/i.test(filename)) {
+        return json({ error: "filename must end with .mp4" }, 400);
+      }
+      const ownerAuth = {
+        customerId: cid,
+        email: "owner@studio.local",
+        brandName: cid,
+        role: "customer" as const,
+        jti: "owner_clip_upload",
+      };
+      const store = openCustomerStore(ownerAuth);
+      const del = store.getDeliverable(did);
+      if (!del) return json({ error: "Deliverable not found" }, 404);
+      const targetVersion =
+        del.status === "revision_requested" && !del.lastError ? del.version + 1 : del.version;
+      const epSlug = `${del.episodeSlug.replace(/-v\d+$/, "")}-v${targetVersion}`;
+      const clipsDir = path.join(getTenantMediaDir(cid), epSlug, "clips");
+      await fs.mkdir(clipsDir, { recursive: true, mode: 0o700 });
+      const bytes = new Uint8Array(await req.arrayBuffer());
+      if (bytes.byteLength === 0) return json({ error: "Empty MP4 body" }, 400);
+      const outPath = path.join(clipsDir, filename);
+      await fs.writeFile(outPath, bytes);
+      return json({ ok: true, episodeSlug: epSlug, filename, bytes: bytes.byteLength }, 201);
+    }
+
+    const ownerAssembleMatch = pathname.match(
+      /^\/api\/owner\/tenants\/([^/]+)\/deliverables\/([^/]+)\/assemble$/,
+    );
+    if (ownerAssembleMatch && req.method === "POST") {
+      if (!(await authenticateOwner(req))) {
+        return json({ error: "Owner token required" }, 403);
+      }
+      const cid = safeSegment(ownerAssembleMatch[1]);
+      const did = safeSegment(ownerAssembleMatch[2]);
+      const body = (await req.json().catch(() => ({}))) as {
+        productionConfig?: PartialProductionConfig;
+        revisionNotes?: string;
+      };
+      const ownerAuth = {
+        customerId: cid,
+        email: "owner@studio.local",
+        brandName: cid,
+        role: "customer" as const,
+        jti: "owner_assemble",
+      };
+      try {
+        const started = await startDeliverableProduction({
+          auth: ownerAuth,
+          deliverableId: did,
+          revisionNotesOverride: body.revisionNotes,
+          productionConfig: body.productionConfig ?? {
+            aRoll: { provider: "external_clips" },
+          },
+        });
+        return json({ ok: true, ...started }, 202);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        return json({ error: msg }, msg.includes("not found") ? 404 : 409);
+      }
     }
 
     if (pathname === "/api/checkpoints" && req.method === "GET") {

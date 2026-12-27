@@ -724,5 +724,62 @@ describe("Deterministic Multi-Tenant Privacy, Contractor Lifecycle & Recovery", 
       briefSummary: "Test brief",
     });
     expect(noConn).toBeNull();
+
+    // 7. Composable ProductionConfig layering, Nosta YAML workflow payload builder, & owner clip routes
+    const { mergeProductionConfig, resolveProductionConfig } = await import("../src/media/pipeline.ts");
+    const { buildNostaFlowCreateBody } = await import("../src/connectors/nosta.ts");
+    const composed = mergeProductionConfig(
+      { bRoll: { provider: "scrolling_video", durationSec: 4.5 }, audio: { ambientDb: -34 } },
+      { aRoll: { provider: "external_clips" }, execution: { mode: "nosta_workflow", nostaDefinition: "produce_ugc_short" } },
+      { bRoll: { provider: "invalid_mode" as never } },
+    );
+    expect(composed.execution.mode).toBe("nosta_workflow");
+    expect(composed.execution.nostaDefinition).toBe("produce_ugc_short");
+    expect(composed.aRoll.provider).toBe("external_clips");
+    expect(composed.bRoll.provider).toBe("scrolling_video");
+    expect(composed.bRoll.durationSec).toBe(4.5);
+    expect(composed.audio.ambientDb).toBe(-34);
+
+    const envComposed = await resolveProductionConfig({
+      envJson: JSON.stringify({ bRoll: { provider: "scrolling_video" }, qa: { gate: "audio_only" } }),
+      override: { delivery: { nostaSync: false } },
+    });
+    expect(envComposed.bRoll.provider).toBe("scrolling_video");
+    expect(envComposed.qa.gate).toBe("audio_only");
+    expect(envComposed.delivery.nostaSync).toBe(false);
+
+    const yamlFlow = buildNostaFlowCreateBody({
+      deliverableId: "del_yaml123",
+      version: 2,
+      title: "Live Product Cut",
+      brandName: "Acme",
+      customerId: "cust_acme_1234",
+      episodeSlug: "2026-12-27-acme-v2",
+      briefSummary: "Brief",
+      mode: "yaml",
+      definitionName: "produce_ugc_short",
+      workspace: "creator-studio",
+      extraValues: { brollUrl: "https://example.com" },
+    });
+    expect(yamlFlow.body.mode).toBe("yaml");
+    expect(yamlFlow.body.definitionName).toBe("produce_ugc_short");
+    expect((yamlFlow.body.values as Record<string, string>).brollUrl).toBe("https://example.com");
+
+    // Owner production-config & clip-upload routes fail closed (403) without X-Owner-Token
+    expect((await reqJson("/api/owner/production-config")).status).toBe(403);
+    expect(
+      (await reqJson(`/api/owner/tenants/${customerIdA}/deliverables/del_missing/clips?filename=clip-01.mp4`, { method: "POST" })).status,
+    ).toBe(403);
+    const ownerTok2 = await getOwnerToken();
+    const cfgRes = await reqJson("/api/owner/production-config", {
+      headers: { "X-Owner-Token": ownerTok2 },
+    });
+    expect(cfgRes.status).toBe(200);
+    expect((cfgRes.json.productionConfig as { execution: { mode: string } }).execution.mode).toBe("local_pipeline");
+    const missingClip = await reqJson(
+      `/api/owner/tenants/${customerIdA}/deliverables/del_missing/clips?filename=clip-01.mp4`,
+      { method: "POST", headers: { "X-Owner-Token": ownerTok2 } },
+    );
+    expect(missingClip.status).toBe(404);
   });
 });

@@ -190,6 +190,66 @@ export function formatNostaFlowName(
   return `${base.slice(0, budget - 1).trimEnd()}…${suffix}`;
 }
 
+export function buildNostaFlowCreateBody(params: {
+  deliverableId: string;
+  version: number;
+  title: string;
+  brandName: string;
+  customerId: string;
+  episodeSlug: string;
+  briefSummary: string;
+  mode?: "local" | "yaml";
+  definitionName?: string;
+  workspace?: string;
+  extraValues?: Record<string, string>;
+}): { safeId: string; body: Record<string, unknown> } {
+  const safeId = `fl_ugc_${params.deliverableId.replace(/[^a-zA-Z0-9]/g, "").slice(0, 14)}_v${params.version}`;
+  const flowName = formatNostaFlowName(params.brandName, params.title, params.version, 80);
+  const mode = params.mode === "yaml" && params.definitionName ? "yaml" : "local";
+  const values: Record<string, string> = {
+    customerId: params.customerId,
+    deliverableId: params.deliverableId,
+    version: String(params.version),
+    episodeSlug: params.episodeSlug,
+    brandName: params.brandName,
+    title: params.title,
+    ...(params.extraValues || {}),
+  };
+
+  if (mode === "yaml") {
+    return {
+      safeId,
+      body: {
+        mode: "yaml",
+        definitionName: params.definitionName,
+        workspace: params.workspace || "creator-studio",
+        name: flowName,
+        ticket: params.episodeSlug.slice(0, 80),
+        values,
+      },
+    };
+  }
+
+  return {
+    safeId,
+    body: {
+      mode: "local",
+      id: safeId,
+      name: flowName,
+      workspace: params.workspace || "creator-studio",
+      ticket: params.episodeSlug.slice(0, 80),
+      endState: `Deliver verified 9:16 editorial cut v${params.version} passing -14.5 LUFS audio and multimodal Vision QA.`,
+      spec: params.briefSummary.slice(0, 4000),
+      values,
+      tabs: [
+        { id: "overview", label: "Overview", kind: "overview" },
+        { id: "ship", label: "Deliverable", kind: "artifact", slot: "ship" },
+      ],
+      defaultTab: "overview",
+    },
+  };
+}
+
 export async function startNostaProductionFlow(params: {
   deliverableId: string;
   version: number;
@@ -198,36 +258,20 @@ export async function startNostaProductionFlow(params: {
   customerId: string;
   episodeSlug: string;
   briefSummary: string;
+  mode?: "local" | "yaml";
+  definitionName?: string;
+  workspace?: string;
+  extraValues?: Record<string, string>;
   onError?: (detail: string) => void;
 }): Promise<{ flowId: string; flowUrl: string } | null> {
-  const safeId = `fl_ugc_${params.deliverableId.replace(/[^a-zA-Z0-9]/g, "").slice(0, 14)}_v${params.version}`;
-  const flowName = formatNostaFlowName(params.brandName, params.title, params.version, 80);
+  const { safeId, body } = buildNostaFlowCreateBody(params);
   const res = await callNostaToolkit<{ flow?: { id?: string } }>(
     "flows",
     "create",
     {
       method: "POST",
       idempotencyKey: safeId,
-      body: {
-        mode: "local",
-        id: safeId,
-        name: flowName,
-        workspace: "creator-studio",
-        ticket: params.episodeSlug.slice(0, 80),
-        endState: `Deliver verified 9:16 editorial cut v${params.version} passing -14.5 LUFS audio and multimodal Vision QA.`,
-        spec: params.briefSummary.slice(0, 4000),
-        values: {
-          customerId: params.customerId,
-          deliverableId: params.deliverableId,
-          version: String(params.version),
-          episodeSlug: params.episodeSlug,
-        },
-        tabs: [
-          { id: "overview", label: "Overview", kind: "overview" },
-          { id: "ship", label: "Deliverable", kind: "artifact", slot: "ship" },
-        ],
-        defaultTab: "overview",
-      },
+      body,
     },
   );
   if (!res.ok) {

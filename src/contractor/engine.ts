@@ -31,9 +31,16 @@ import {
 } from "../media/assembler.ts";
 import {
   captureMultiSectionWebBroll,
+  captureScrollingWebBroll,
   renderEditorialPortraitFrame,
   type MultiSectionWebCapture,
 } from "../media/captions.ts";
+import {
+  invokeCustomVideoConnector,
+  resolveProductionConfig,
+  type PartialProductionConfig,
+  type ProductionConfig,
+} from "../media/pipeline.ts";
 import {
   CAST_ROOT,
   fetchCityWeather,
@@ -624,8 +631,13 @@ export async function startDeliverableProduction(params: {
   auth: AuthContext;
   deliverableId: string;
   revisionNotesOverride?: string;
+  productionConfig?: PartialProductionConfig;
   simulateFailure?: boolean;
-}): Promise<{ job: PersistedRenderJob; deliverable: TenantDeliverable }> {
+}): Promise<{
+  job: PersistedRenderJob;
+  deliverable: TenantDeliverable;
+  productionConfig: ProductionConfig;
+}> {
   const store = openCustomerStore(params.auth);
   const existing = store.getDeliverable(params.deliverableId);
   if (!existing) {
@@ -684,6 +696,10 @@ export async function startDeliverableProduction(params: {
 
   const activePersonaId = await getActivePersonaId();
   const cast = await loadCastProfile(activePersonaId);
+  const prodConfig = await resolveProductionConfig({
+    castDir: path.join(CAST_ROOT, cast.id),
+    override: params.productionConfig,
+  });
   const weather = cast.bible
     ? await fetchCityWeather(
         cast.bible.city,
@@ -700,7 +716,7 @@ export async function startDeliverableProduction(params: {
     deliverableId: existing.id,
     version: nextVersion,
     episodeSlug: epSlug,
-    initialLog: `Queued isolated editorial render ${jobId} (v${nextVersion}, quote ${acceptedQuote.id})`,
+    initialLog: `Queued isolated render ${jobId} (v${nextVersion}, quote ${acceptedQuote.id}, mode=${prodConfig.execution.mode}, aRoll=${prodConfig.aRoll.provider}, bRoll=${prodConfig.bRoll.provider})`,
   });
 
   const producing = store.transitionDeliverableStatus(existing.id, "producing", {
@@ -735,44 +751,73 @@ export async function startDeliverableProduction(params: {
         throw new Error("Simulated render failure for recovery verification");
       }
       const brand = store.getBrandProfile();
-      nostaFlow = await startNostaProductionFlow({
-        deliverableId: existing.id,
-        version: nextVersion,
-        title: existing.title,
-        brandName: brand.brandName,
-        customerId: params.auth.customerId,
-        episodeSlug: epSlug,
-        briefSummary: [
-          `Title: ${existing.title}`,
-          existing.brief?.hookAngle ? `Hook: ${existing.brief.hookAngle}` : "",
-          existing.brief?.keyProofPoints?.length
-            ? `Proof points: ${existing.brief.keyProofPoints.join("; ")}`
-            : "",
-          existing.brief?.tradeoffOrCaveat ? `Caveat: ${existing.brief.tradeoffOrCaveat}` : "",
-          brollUrl ? `Receipt URL: ${brollUrl}` : "",
-          effectiveRevisionNotes ? `Revision notes: ${effectiveRevisionNotes}` : "",
-        ]
-          .filter(Boolean)
-          .join("\n"),
-        onError: (detail) => {
-          store.updateRenderJob(jobId, { appendLog: `Nosta Flow warning: ${detail}` });
-        },
-      }).catch((err) => {
-        store.updateRenderJob(jobId, {
-          appendLog: `Nosta Flow warning: ${err instanceof Error ? err.message : String(err)}`,
+      if (prodConfig.delivery.nostaSync || prodConfig.execution.mode === "nosta_workflow") {
+        nostaFlow = await startNostaProductionFlow({
+          deliverableId: existing.id,
+          version: nextVersion,
+          title: existing.title,
+          brandName: brand.brandName,
+          customerId: params.auth.customerId,
+          episodeSlug: epSlug,
+          mode: prodConfig.execution.mode === "nosta_workflow" ? "yaml" : "local",
+          definitionName: prodConfig.execution.nostaDefinition,
+          workspace: prodConfig.execution.nostaWorkspace,
+          extraValues: {
+            brollUrl,
+            stylingNotes: existing.brief?.stylingNotes || "",
+            outfit,
+            revisionNotes: effectiveRevisionNotes || "",
+          },
+          briefSummary: [
+            `Title: ${existing.title}`,
+            existing.brief?.hookAngle ? `Hook: ${existing.brief.hookAngle}` : "",
+            existing.brief?.keyProofPoints?.length
+              ? `Proof points: ${existing.brief.keyProofPoints.join("; ")}`
+              : "",
+            existing.brief?.tradeoffOrCaveat ? `Caveat: ${existing.brief.tradeoffOrCaveat}` : "",
+            brollUrl ? `Receipt URL: ${brollUrl}` : "",
+            effectiveRevisionNotes ? `Revision notes: ${effectiveRevisionNotes}` : "",
+          ]
+            .filter(Boolean)
+            .join("\n"),
+          onError: (detail) => {
+            store.updateRenderJob(jobId, { appendLog: `Nosta Flow warning: ${detail}` });
+          },
+        }).catch((err) => {
+          store.updateRenderJob(jobId, {
+            appendLog: `Nosta Flow warning: ${err instanceof Error ? err.message : String(err)}`,
+          });
+          return null;
         });
-        return null;
-      });
-      if (nostaFlow) {
-        store.updateRenderJob(jobId, {
-          appendLog: `Nosta Flow bound: ${nostaFlow.flowId} (${nostaFlow.flowUrl})`,
-        });
-        void syncNostaProductionFlow({
-          flowId: nostaFlow.flowId,
-          status: "running",
-          steps: nostaSteps,
-        });
+        if (nostaFlow) {
+          store.updateRenderJob(jobId, {
+            appendLog: `Nosta Flow bound: ${nostaFlow.flowId} (${nostaFlow.flowUrl})`,
+          });
+          if (prodConfig.execution.mode === "local_pipeline") {
+            void syncNostaProductionFlow({
+              flowId: nostaFlow.flowId,
+              status: "running",
+              steps: nostaSteps,
+            });
+          }
+        }
       }
+
+      // If execution.mode === "nosta_workflow", hand off to the registered Nosta YAML workflow
+      // (e.g. `produce_ugc_short`) and await external clip ingestion instead of duplicating it here!
+      if (prodConfig.execution.mode === "nosta_workflow") {
+        if (!nostaFlow) {
+          throw new Error(
+            `Nosta workflow dispatch failed (definition=${prodConfig.execution.nostaDefinition || "unset"}). Ensure the 'nosta' Sprites Connector is attached and the workflow definition exists.`,
+          );
+        }
+        store.updateRenderJob(jobId, {
+          state: "producing_assets",
+          appendLog: `Delegated to Nosta workflow '${prodConfig.execution.nostaDefinition}' (${nostaFlow.flowId}); upload finished clips to assemble.`,
+        });
+        return;
+      }
+
       const epDir = path.join(getTenantMediaDir(params.auth.customerId), epSlug);
       const clipsDir = path.join(epDir, "clips");
       const framesDir = path.join(epDir, "frames");
@@ -789,20 +834,31 @@ export async function startDeliverableProduction(params: {
         });
       }
 
-      // STAGE 1: Capture real multi-section Playwright evidence BEFORE scripting!
+      // STAGE 1: Composable B-roll evidence capture (`static_sections` | `scrolling_video` | `external_broll` | `none`)
       store.updateRenderJob(jobId, {
         state: "capturing_evidence",
-        appendLog: brollUrl
-          ? `Capturing multi-section chrome-free mobile evidence from ${brollUrl}`
-          : "No external URL provided — grounding from confirmed talking points only",
+        appendLog:
+          brollUrl && prodConfig.bRoll.provider !== "none" && prodConfig.bRoll.provider !== "external_broll"
+            ? `Capturing ${prodConfig.bRoll.provider} chrome-free mobile evidence from ${brollUrl}`
+            : `B-roll stage set to ${prodConfig.bRoll.provider}`,
       });
       let evidence: MultiSectionWebCapture | null = null;
       const evidenceStartedMs = Date.now();
-      if (brollUrl) {
+      if (brollUrl && prodConfig.bRoll.provider === "scrolling_video") {
+        evidence = await captureScrollingWebBroll({
+          url: brollUrl,
+          outDir: brollDir,
+          maxSections: prodConfig.bRoll.maxSections,
+          durationSec: Math.max(6, prodConfig.bRoll.durationSec * 2),
+        });
+        store.updateRenderJob(jobId, {
+          appendLog: `Captured live scrolling MP4 (${evidence.scrollingVideo?.filename || "fallback"}) + ${evidence.sections.length} section(s) from "${evidence.pageTitle}"`,
+        });
+      } else if (brollUrl && prodConfig.bRoll.provider === "static_sections") {
         evidence = await captureMultiSectionWebBroll({
           url: brollUrl,
           outDir: brollDir,
-          maxSections: 3,
+          maxSections: prodConfig.bRoll.maxSections,
         });
         store.updateRenderJob(jobId, {
           appendLog: `Captured ${evidence.sections.length} mobile receipt section(s) from "${evidence.pageTitle}" (${evidence.visibleHeadings.length} headings extracted)`,
@@ -814,20 +870,16 @@ export async function startDeliverableProduction(params: {
         kind: "command",
         status: "complete",
         summary: evidence
-          ? `Captured ${evidence.sections.length} section(s) from ${evidence.url}`
-          : "No external URL captured",
+          ? `${prodConfig.bRoll.provider}: ${evidence.sections.length} section(s)${evidence.scrollingVideo ? ` + ${evidence.scrollingVideo.filename}` : ""} from ${evidence.url}`
+          : `B-roll mode: ${prodConfig.bRoll.provider}`,
         durationMs: Date.now() - evidenceStartedMs,
-        output: evidence ? `${evidence.pageTitle} (${evidence.visibleHeadings.length} headings)` : "skipped",
+        output: evidence ? `${evidence.pageTitle} (${evidence.visibleHeadings.length} headings)` : prodConfig.bRoll.provider,
       });
       if (nostaFlow) {
         void syncNostaProductionFlow({ flowId: nostaFlow.flowId, status: "running", steps: nostaSteps });
       }
 
-      // STAGE 2: Generate evidence-grounded, cliché-checked script calibrated to targetDurationSec
-      // Fast WAV-only pacing loop (up to 3 attempts) measures real TTS duration BEFORE expensive FFmpeg assembly.
-      // Deepgram Aura speaks ~2.75 assembled words/sec; Nova-3 word-boundary trimming removes ~0.55s per beat (~2.8s total).
-      let targetWords = Math.round(existing.targetDurationSec * 2.75);
-      const talkingPoints = store.listTalkingPoints(30);
+      // STAGE 2: Composable A-Roll Source (`external_clips` | `custom_api_video` | `still_tts`)
       const heroStill = await resolveCreatorWardrobeStill(
         cast,
         outfit,
@@ -842,157 +894,215 @@ export async function startDeliverableProduction(params: {
         await fs.copyFile(cast.profileCardPath, heroDst);
       }
 
-      let finalScript: Awaited<ReturnType<typeof generateGroundedEditorialScript>> | null = null;
-      let beatWavs: string[] = [];
-      let bestDelta = Number.POSITIVE_INFINITY;
+      const clipFiles: string[] = [];
+      let coverKicker = brand.brandName.slice(0, 24).toUpperCase();
+      let coverTitle = existing.title.slice(0, 44);
 
-      for (let attempt = 1; attempt <= 3; attempt++) {
+      if (prodConfig.aRoll.provider === "external_clips") {
+        const uploaded = (await fs.readdir(clipsDir))
+          .filter((f) => /\.mp4$/i.test(f) && !f.startsWith("."))
+          .sort();
+        if (uploaded.length === 0) {
+          throw new Error(
+            `aRoll.provider='external_clips' requires at least 1 uploaded .mp4 file in ${clipsDir}.`,
+          );
+        }
+        clipFiles.push(...uploaded);
         store.updateRenderJob(jobId, {
           state: "producing_assets",
-          appendLog: `Attempt ${attempt}: generating evidence-grounded 5-beat script (target ~${targetWords} words for ${existing.minDurationSec}-${existing.maxDurationSec}s window)`,
+          appendLog: `Using ${uploaded.length} external A-roll clip(s): ${uploaded.join(", ")}`,
         });
+      } else {
+        // Generate evidence-grounded, cliché-checked script calibrated to targetDurationSec
+        let targetWords = Math.round(existing.targetDurationSec * 2.75);
+        const talkingPoints = store.listTalkingPoints(30);
+        let finalScript: Awaited<ReturnType<typeof generateGroundedEditorialScript>> | null = null;
+        let beatWavs: string[] = [];
+        let bestDelta = Number.POSITIVE_INFINITY;
 
-        const script = await generateGroundedEditorialScript({
-          cast,
-          brandName: brand.brandName,
-          deliverable: producing,
-          evidence,
-          talkingPoints,
-          targetWords,
-          revisionNotes: effectiveRevisionNotes,
-          usage: renderUsage,
-        });
-
-        const wavPaths: string[] = [];
-        let rawWavSec = 0;
-        for (let i = 0; i < script.beats.length; i++) {
-          const beat = script.beats[i];
-          const idx = String(i + 1).padStart(2, "0");
-          const wavPath = path.join(clipsDir, `beat-a${attempt}-${idx}.wav`);
-          await synthesizeSpeechDeepgram(
-            beat.spokenLine,
-            wavPath,
-            cast.voiceProfile.deepgram_tts_voice,
-          );
-          renderUsage.recordDeepgramTts(
-            cast.voiceProfile.deepgram_tts_voice,
-            beat.spokenLine.length,
-          );
-          rawWavSec += await probeDuration(wavPath);
-          wavPaths.push(wavPath);
-        }
-
-        const actualWords = script.beats
-          .map((b) => b.spokenLine)
-          .join(" ")
-          .trim()
-          .split(/\s+/)
-          .filter(Boolean).length;
-        const trimOverhead = 0.55 * script.beats.length;
-        const estDur = Number(Math.max(5, rawWavSec - trimOverhead).toFixed(1));
-        const delta = Math.abs(estDur - existing.targetDurationSec);
-        if (delta < bestDelta) {
-          bestDelta = delta;
-          finalScript = script;
-          beatWavs = wavPaths;
-        }
-
-        const safeMin = existing.minDurationSec + 1.5;
-        const safeMax = existing.maxDurationSec - 1.5;
-        if (estDur >= safeMin && estDur <= safeMax) {
+        for (let attempt = 1; attempt <= 3; attempt++) {
           store.updateRenderJob(jobId, {
-            appendLog: `Audio pacing locked on attempt ${attempt}: ${actualWords} words -> raw ${rawWavSec.toFixed(1)}s, est assembled ~${estDur}s (window ${existing.minDurationSec}-${existing.maxDurationSec}s)`,
+            state: "producing_assets",
+            appendLog: `Attempt ${attempt}: generating evidence-grounded 5-beat script (target ~${targetWords} words for ${existing.minDurationSec}-${existing.maxDurationSec}s window)`,
           });
-          break;
-        }
-        if (attempt < 3) {
-          const measuredWps = actualWords / Math.max(8, estDur);
-          targetWords = Math.max(
-            95,
-            Math.min(200, Math.round(existing.targetDurationSec * measuredWps)),
-          );
-          store.updateRenderJob(jobId, {
-            appendLog: `Est assembled ~${estDur}s (raw ${rawWavSec.toFixed(1)}s, ${actualWords} words, ${measuredWps.toFixed(2)} wps) outside ${existing.minDurationSec}-${existing.maxDurationSec}s safe window; recalibrating to ~${targetWords} words (attempt ${attempt + 1})`,
-          });
-        }
-      }
 
-      if (!finalScript) {
-        throw new Error("Script generation did not produce an output");
-      }
-
-      await fs.writeFile(
-        path.join(epDir, "script.json"),
-        JSON.stringify(
-          {
-            deliverableId: existing.id,
-            version: nextVersion,
-            slug: epSlug,
-            quoteId: acceptedQuote.id,
-            title: existing.title,
-            outfit,
-            brollUrl,
+          const script = await generateGroundedEditorialScript({
+            cast,
+            brandName: brand.brandName,
+            deliverable: producing,
+            evidence,
+            talkingPoints,
+            targetWords,
             revisionNotes: effectiveRevisionNotes,
-            evidence: evidence
-              ? {
-                  url: evidence.url,
-                  pageTitle: evidence.pageTitle,
-                  sections: evidence.sections.map((s) => s.filename),
-                  visibleHeadings: evidence.visibleHeadings,
-                }
-              : null,
-            ...finalScript,
-          },
-          null,
-          2,
-        ) + "\n",
-        "utf-8",
-      );
-
-      // Render REAL consumer-facing editorial visuals (ZERO storyboard boxes!)
-      const portraitPositions = ["16%", "20%", "14%"];
-      const portraitZooms = [1.0, 1.07, 1.03];
-      let portraitIdx = 0;
-      let proofIdx = 0;
-      const clipFiles: string[] = [];
-
-      for (let i = 0; i < finalScript.beats.length; i++) {
-        const beat = finalScript.beats[i];
-        const idx = String(i + 1).padStart(2, "0");
-        const framePng = path.join(framesDir, `frame-${idx}.png`);
-        const wavPath = beatWavs[i];
-        const mp4Name = `clip-${idx}.mp4`;
-        const mp4Path = path.join(clipsDir, mp4Name);
-
-        if (beat.visualKind === "web_proof" && evidence && evidence.sections.length > 0) {
-          const sec = evidence.sections[proofIdx % evidence.sections.length];
-          proofIdx++;
-          await fs.copyFile(sec.path, framePng);
-        } else {
-          await renderEditorialPortraitFrame({
-            outPngPath: framePng,
-            photoPath: heroDst,
-            objectPositionY: portraitPositions[portraitIdx % portraitPositions.length],
-            zoomScale: portraitZooms[portraitIdx % portraitZooms.length],
+            usage: renderUsage,
           });
-          portraitIdx++;
+
+          const wavPaths: string[] = [];
+          let rawWavSec = 0;
+          for (let i = 0; i < script.beats.length; i++) {
+            const beat = script.beats[i];
+            const idx = String(i + 1).padStart(2, "0");
+            const wavPath = path.join(clipsDir, `beat-a${attempt}-${idx}.wav`);
+            await synthesizeSpeechDeepgram(
+              beat.spokenLine,
+              wavPath,
+              cast.voiceProfile.deepgram_tts_voice,
+            );
+            renderUsage.recordDeepgramTts(
+              cast.voiceProfile.deepgram_tts_voice,
+              beat.spokenLine.length,
+            );
+            rawWavSec += await probeDuration(wavPath);
+            wavPaths.push(wavPath);
+          }
+
+          const actualWords = script.beats
+            .map((b) => b.spokenLine)
+            .join(" ")
+            .trim()
+            .split(/\s+/)
+            .filter(Boolean).length;
+          const trimOverhead = 0.55 * script.beats.length;
+          const estDur = Number(Math.max(5, rawWavSec - trimOverhead).toFixed(1));
+          const delta = Math.abs(estDur - existing.targetDurationSec);
+          if (delta < bestDelta) {
+            bestDelta = delta;
+            finalScript = script;
+            beatWavs = wavPaths;
+          }
+
+          const safeMin = existing.minDurationSec + 1.5;
+          const safeMax = existing.maxDurationSec - 1.5;
+          if (estDur >= safeMin && estDur <= safeMax) {
+            store.updateRenderJob(jobId, {
+              appendLog: `Audio pacing locked on attempt ${attempt}: ${actualWords} words -> raw ${rawWavSec.toFixed(1)}s, est assembled ~${estDur}s (window ${existing.minDurationSec}-${existing.maxDurationSec}s)`,
+            });
+            break;
+          }
+          if (attempt < 3) {
+            const measuredWps = actualWords / Math.max(8, estDur);
+            targetWords = Math.max(
+              95,
+              Math.min(200, Math.round(existing.targetDurationSec * measuredWps)),
+            );
+            store.updateRenderJob(jobId, {
+              appendLog: `Est assembled ~${estDur}s (raw ${rawWavSec.toFixed(1)}s, ${actualWords} words, ${measuredWps.toFixed(2)} wps) outside ${existing.minDurationSec}-${existing.maxDurationSec}s safe window; recalibrating to ~${targetWords} words (attempt ${attempt + 1})`,
+            });
+          }
         }
 
-        await buildScratchClipFromAudio(framePng, wavPath, mp4Path);
-        clipFiles.push(mp4Name);
-        store.updateRenderJob(jobId, {
-          appendLog: `Beat ${i + 1}/${finalScript.beats.length} (${beat.visualKind}) rendered`,
-        });
+        if (!finalScript) {
+          throw new Error("Script generation did not produce an output");
+        }
+        coverKicker = finalScript.coverKicker;
+        coverTitle = finalScript.coverTitle;
+
+        await fs.writeFile(
+          path.join(epDir, "script.json"),
+          JSON.stringify(
+            {
+              deliverableId: existing.id,
+              version: nextVersion,
+              slug: epSlug,
+              quoteId: acceptedQuote.id,
+              title: existing.title,
+              outfit,
+              brollUrl,
+              productionConfig: prodConfig,
+              revisionNotes: effectiveRevisionNotes,
+              evidence: evidence
+                ? {
+                    url: evidence.url,
+                    pageTitle: evidence.pageTitle,
+                    sections: evidence.sections.map((s) => s.filename),
+                    scrollingVideo: evidence.scrollingVideo?.filename ?? null,
+                    visibleHeadings: evidence.visibleHeadings,
+                  }
+                : null,
+              ...finalScript,
+            },
+            null,
+            2,
+          ) + "\n",
+          "utf-8",
+        );
+
+        // Render A-roll beat clips via configured provider (`custom_api_video` or `still_tts`)
+        const portraitPositions = ["16%", "20%", "14%"];
+        const portraitZooms = [1.0, 1.07, 1.03];
+        let portraitIdx = 0;
+        let proofIdx = 0;
+
+        for (let i = 0; i < finalScript.beats.length; i++) {
+          const beat = finalScript.beats[i];
+          const idx = String(i + 1).padStart(2, "0");
+          const framePng = path.join(framesDir, `frame-${idx}.png`);
+          const wavPath = beatWavs[i];
+          const mp4Name = `clip-${idx}.mp4`;
+          const mp4Path = path.join(clipsDir, mp4Name);
+
+          let renderedViaConnector = false;
+          if (beat.visualKind !== "web_proof" && prodConfig.aRoll.provider === "custom_api_video") {
+            const clipDur = await probeDuration(wavPath).catch(() => 8);
+            const generated = await invokeCustomVideoConnector({
+              connectorHint: prodConfig.aRoll.connectorHint,
+              referenceImagePath: heroDst,
+              spokenLine: beat.spokenLine,
+              durationSec: clipDur,
+              outMp4Path: mp4Path,
+            }).catch(() => null);
+            renderedViaConnector = Boolean(generated);
+          }
+
+          if (!renderedViaConnector) {
+            if (beat.visualKind === "web_proof" && evidence && evidence.sections.length > 0) {
+              const sec = evidence.sections[proofIdx % evidence.sections.length];
+              proofIdx++;
+              await fs.copyFile(sec.path, framePng);
+            } else {
+              await renderEditorialPortraitFrame({
+                outPngPath: framePng,
+                photoPath: heroDst,
+                objectPositionY: portraitPositions[portraitIdx % portraitPositions.length],
+                zoomScale: portraitZooms[portraitIdx % portraitZooms.length],
+              });
+              portraitIdx++;
+            }
+            await buildScratchClipFromAudio(framePng, wavPath, mp4Path);
+          }
+          clipFiles.push(mp4Name);
+          store.updateRenderJob(jobId, {
+            appendLog: `Beat ${i + 1}/${finalScript.beats.length} (${renderedViaConnector ? "custom_api_video" : beat.visualKind}) rendered`,
+          });
+        }
       }
 
-      // Cross-seam B-roll overlays using real captured webpage sections
+      // Cross-seam B-roll overlays driven by ProductionConfig (supports live scrolling MP4 OR static PNGs!)
       const brollPlans: AssemblePlan["broll"] = [];
-      if (evidence && evidence.sections.length > 0) {
+      const bDur = prodConfig.bRoll.durationSec;
+      if (prodConfig.bRoll.provider === "scrolling_video" && evidence?.scrollingVideo) {
+        brollPlans.push({
+          file: evidence.scrollingVideo.filename,
+          bridge_seam: 1,
+          pre_seam: 0.9,
+          duration: bDur,
+          trim_start: 0,
+        });
+        if (clipFiles.length >= 4 && evidence.scrollingVideo.durationSec >= bDur * 1.6) {
+          brollPlans.push({
+            file: evidence.scrollingVideo.filename,
+            bridge_seam: 2,
+            pre_seam: 0.8,
+            duration: bDur,
+            trim_start: Number(Math.max(0.5, evidence.scrollingVideo.durationSec - bDur).toFixed(2)),
+          });
+        }
+      } else if (evidence && evidence.sections.length > 0 && prodConfig.bRoll.provider !== "none") {
         brollPlans.push({
           file: evidence.sections[0].filename,
           bridge_seam: 1,
           pre_seam: 0.9,
-          duration: 3.6,
+          duration: bDur,
           zoom: "in",
         });
         if (evidence.sections.length >= 2 && clipFiles.length >= 4) {
@@ -1000,7 +1110,7 @@ export async function startDeliverableProduction(params: {
             file: evidence.sections[evidence.sections.length - 1].filename,
             bridge_seam: 2,
             pre_seam: 0.8,
-            duration: 3.6,
+            duration: bDur,
             zoom: "out",
           });
         }
@@ -1009,13 +1119,14 @@ export async function startDeliverableProduction(params: {
       const plan: AssemblePlan = {
         clips: clipFiles,
         broll: brollPlans,
-        ambient_db: -36.0,
-        caption_y: 1220,
+        crossfade_sec: prodConfig.audio.crossfadeSec,
+        ambient_db: prodConfig.audio.ambientDb,
+        caption_y: prodConfig.captions.captionY,
         replacements: [],
         cover: {
           frame: "frames/hero-wardrobe.jpg",
-          kicker: finalScript.coverKicker,
-          title: finalScript.coverTitle,
+          kicker: coverKicker,
+          title: coverTitle,
           out: "cover-9x16.jpg",
         },
       };
@@ -1043,24 +1154,27 @@ export async function startDeliverableProduction(params: {
         output: finalAssemble.transcript.slice(0, 600),
       });
 
-      // STAGE 3: Mandatory Final-Frame Vision QA + Audio + Duration Gate
+      // STAGE 3: Configurable Final-Frame Vision QA + Audio + Duration Gate
       store.updateRenderJob(jobId, {
         state: "qa_checking",
-        appendLog: `Running final-frame Vision QA + duration (${finalAssemble.durationSec}s) + audio (${finalAssemble.audioCheck.integrated_lufs} LUFS, ${finalAssemble.audioCheck.true_peak_dbtp} dBTP, silences=${finalAssemble.audioCheck.silence_windows.length}) gate`,
+        appendLog: `Running QA gate (${prodConfig.qa.gate}): duration=${finalAssemble.durationSec}s, ${finalAssemble.audioCheck.integrated_lufs} LUFS, ${finalAssemble.audioCheck.true_peak_dbtp} dBTP, silences=${finalAssemble.audioCheck.silence_windows.length}`,
       });
       const qaStartedMs = Date.now();
-      const qa = await runFinalFrameVisionQa({
-        qaBeatsPath: finalAssemble.qaSheets.beats,
-        coverPath: finalAssemble.coverPath || path.join(epDir, "cover-9x16.jpg"),
-        durationSec: finalAssemble.durationSec,
-        minDurationSec: existing.minDurationSec,
-        maxDurationSec: existing.maxDurationSec,
-        lufs: finalAssemble.audioCheck.integrated_lufs ?? null,
-        truePeak: finalAssemble.audioCheck.true_peak_dbtp ?? null,
-        silenceCount: finalAssemble.audioCheck.silence_windows.length,
-        transcript: finalAssemble.transcript,
-        usage: renderUsage,
-      });
+      const qa =
+        prodConfig.qa.gate === "none"
+          ? { pass: true, verdict: "SKIPPED (qa.gate=none)", summary: "QA gate skipped by config." }
+          : await runFinalFrameVisionQa({
+              qaBeatsPath: finalAssemble.qaSheets.beats,
+              coverPath: finalAssemble.coverPath || path.join(epDir, "cover-9x16.jpg"),
+              durationSec: finalAssemble.durationSec,
+              minDurationSec: existing.minDurationSec,
+              maxDurationSec: existing.maxDurationSec,
+              lufs: finalAssemble.audioCheck.integrated_lufs ?? null,
+              truePeak: finalAssemble.audioCheck.true_peak_dbtp ?? null,
+              silenceCount: finalAssemble.audioCheck.silence_windows.length,
+              transcript: finalAssemble.transcript,
+              usage: renderUsage,
+            });
 
       nostaSteps.push({
         id: "vision_qa",
@@ -1228,7 +1342,7 @@ export async function startDeliverableProduction(params: {
     }
   })();
 
-  return { job, deliverable: producing };
+  return { job, deliverable: producing, productionConfig: prodConfig };
 }
 
 const CONTRACTOR_TOOLS = [
