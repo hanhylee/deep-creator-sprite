@@ -665,5 +665,49 @@ describe("Deterministic Multi-Tenant Privacy, Contractor Lifecycle & Recovery", 
     const plainTurn = parseAcpToolEnvelope("Honestly I'd open right on your live docs page.");
     expect(plainTurn.toolCalls.length).toBe(0);
     expect(plainTurn.reply).toBe("Honestly I'd open right on your live docs page.");
+
+    // 6. Nosta primitives: extension skills load cleanly, Living Artifact HTML renders safely,
+    // and Flow/Artifact sync degrades cleanly when no `nosta` connector is attached.
+    const {
+      loadCreatorNostaSkills,
+      buildDeliverableArtifactHtml,
+      startNostaProductionFlow,
+    } = await import("../src/connectors/nosta.ts");
+    const skills = await loadCreatorNostaSkills();
+    expect(skills.map((s) => s.id)).toEqual([
+      "creator-negotiation",
+      "ugc-ad-teardown",
+      "ugc-speech-and-hooks",
+    ]);
+    const html = buildDeliverableArtifactHtml({
+      creatorName: "Sample Creator",
+      brandName: "Acme <Test>",
+      title: "45s Cut",
+      version: 1,
+      episodeSlug: "2026-12-26-acme-cut-v1",
+      durationSec: 44.2,
+      lufs: -14.6,
+      truePeak: -1.4,
+      silenceCount: 0,
+      qaVerdict: "PASS (P0:0 P1:0 P2:0)",
+      qaSummary: "All 6 tiles crisp.",
+      outfit: "Charcoal blazer",
+      brollUrl: "https://example.com",
+      transcript: "Real receipt walkthrough.",
+      videoUrl: "https://app.nosta.dev/api/media/test/cut-v1.mp4",
+    });
+    expect(html).toContain("Acme &lt;Test&gt;");
+    expect(html).toContain("-14.60 LUFS");
+    expect(html).toContain("<video controls");
+    const noConn = await startNostaProductionFlow({
+      deliverableId: "del_test",
+      version: 1,
+      title: "45s Cut",
+      brandName: "Acme",
+      customerId: "cust_acme_1234",
+      episodeSlug: "2026-12-26-acme-cut-v1",
+      briefSummary: "Test brief",
+    });
+    expect(noConn).toBeNull();
   });
 });

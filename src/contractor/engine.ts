@@ -9,6 +9,13 @@ import {
 } from "../connectors/antigravity.ts";
 import { findConnector, gatewayFetch } from "../connectors/gateway.ts";
 import {
+  publishNostaDeliverableArtifact,
+  renderCreatorNostaSkillsPrompt,
+  startNostaProductionFlow,
+  syncNostaProductionFlow,
+  type NostaStepReport,
+} from "../connectors/nosta.ts";
+import {
   queryEpisodeMemory,
   scrapeContextUrl,
   searchContext,
@@ -645,6 +652,8 @@ export async function startDeliverableProduction(params: {
       : existing.revisionNotes;
 
   // Independent fresh-context Safety & Brand-Fit Reviewer Agent before production starts
+  const safetyStartedMs = Date.now();
+  let safetyVerdictSummary = "Skipped (simulated failure)";
   if (!params.simulateFailure) {
     const review = await runSafetyReviewerAgent({
       title: existing.title,
@@ -658,7 +667,9 @@ export async function startDeliverableProduction(params: {
         `Production blocked by independent safety reviewer (${review.category}): ${review.reason}`,
       );
     }
+    safetyVerdictSummary = `Approved (${review.category}): ${review.reason}`;
   }
+  const safetyDurationMs = Date.now() - safetyStartedMs;
 
   const activePersonaId = await getActivePersonaId();
   const cast = await loadCastProfile(activePersonaId);
@@ -693,11 +704,55 @@ export async function startDeliverableProduction(params: {
   void (async () => {
     const renderUsage = new UsageCollector(jobId);
     const renderStartedMs = Date.now();
+    const nostaSteps: NostaStepReport[] = [
+      {
+        id: "safety_review",
+        name: "Independent Safety & Brand-Fit Review",
+        kind: "agent",
+        role: "review",
+        status: "complete",
+        summary: safetyVerdictSummary,
+        durationMs: safetyDurationMs,
+        verdict: "PASS",
+        output: safetyVerdictSummary,
+      },
+    ];
+    let nostaFlow: { flowId: string; flowUrl: string } | null = null;
     try {
       if (params.simulateFailure) {
         throw new Error("Simulated render failure for recovery verification");
       }
       const brand = store.getBrandProfile();
+      nostaFlow = await startNostaProductionFlow({
+        deliverableId: existing.id,
+        version: nextVersion,
+        title: existing.title,
+        brandName: brand.brandName,
+        customerId: params.auth.customerId,
+        episodeSlug: epSlug,
+        briefSummary: [
+          `Title: ${existing.title}`,
+          existing.brief?.hookAngle ? `Hook: ${existing.brief.hookAngle}` : "",
+          existing.brief?.keyProofPoints?.length
+            ? `Proof points: ${existing.brief.keyProofPoints.join("; ")}`
+            : "",
+          existing.brief?.tradeoffOrCaveat ? `Caveat: ${existing.brief.tradeoffOrCaveat}` : "",
+          brollUrl ? `Receipt URL: ${brollUrl}` : "",
+          effectiveRevisionNotes ? `Revision notes: ${effectiveRevisionNotes}` : "",
+        ]
+          .filter(Boolean)
+          .join("\n"),
+      }).catch(() => null);
+      if (nostaFlow) {
+        store.updateRenderJob(jobId, {
+          appendLog: `Nosta Flow bound: ${nostaFlow.flowId} (${nostaFlow.flowUrl})`,
+        });
+        void syncNostaProductionFlow({
+          flowId: nostaFlow.flowId,
+          status: "running",
+          steps: nostaSteps,
+        });
+      }
       const epDir = path.join(getTenantMediaDir(params.auth.customerId), epSlug);
       const clipsDir = path.join(epDir, "clips");
       const framesDir = path.join(epDir, "frames");
@@ -722,6 +777,7 @@ export async function startDeliverableProduction(params: {
           : "No external URL provided — grounding from confirmed talking points only",
       });
       let evidence: MultiSectionWebCapture | null = null;
+      const evidenceStartedMs = Date.now();
       if (brollUrl) {
         evidence = await captureMultiSectionWebBroll({
           url: brollUrl,
@@ -731,6 +787,20 @@ export async function startDeliverableProduction(params: {
         store.updateRenderJob(jobId, {
           appendLog: `Captured ${evidence.sections.length} mobile receipt section(s) from "${evidence.pageTitle}" (${evidence.visibleHeadings.length} headings extracted)`,
         });
+      }
+      nostaSteps.push({
+        id: "capture_web_evidence",
+        name: "Capture Chrome-Free Mobile Webpage Receipts",
+        kind: "command",
+        status: "complete",
+        summary: evidence
+          ? `Captured ${evidence.sections.length} section(s) from ${evidence.url}`
+          : "No external URL captured",
+        durationMs: Date.now() - evidenceStartedMs,
+        output: evidence ? `${evidence.pageTitle} (${evidence.visibleHeadings.length} headings)` : "skipped",
+      });
+      if (nostaFlow) {
+        void syncNostaProductionFlow({ flowId: nostaFlow.flowId, status: "running", steps: nostaSteps });
       }
 
       // STAGE 2: Generate evidence-grounded, cliché-checked script calibrated to targetDurationSec
@@ -939,15 +1009,26 @@ export async function startDeliverableProduction(params: {
         state: "assembling",
         appendLog: "Assembling via Deepgram Nova-3 ASR, Chromium kinetic captions, & FFmpeg -14.5 LUFS master",
       });
+      const assembleStartedMs = Date.now();
       const finalAssemble = await assembleEpisode(epDir, plan, cast.displayName);
       renderUsage.recordDeepgramStt(finalAssemble.durationSec * 2);
       renderUsage.recordSpriteRender((Date.now() - renderStartedMs) / 1000);
+      nostaSteps.push({
+        id: "assemble_master",
+        name: "Deepgram Nova-3 ASR, Kinetic Captions & -14.5 LUFS Master",
+        kind: "command",
+        status: "complete",
+        summary: `${finalAssemble.durationSec}s · ${finalAssemble.audioCheck.integrated_lufs} LUFS · ${finalAssemble.audioCheck.true_peak_dbtp} dBTP`,
+        durationMs: Date.now() - assembleStartedMs,
+        output: finalAssemble.transcript.slice(0, 600),
+      });
 
       // STAGE 3: Mandatory Final-Frame Vision QA + Audio + Duration Gate
       store.updateRenderJob(jobId, {
         state: "qa_checking",
         appendLog: `Running final-frame Vision QA + duration (${finalAssemble.durationSec}s) + audio (${finalAssemble.audioCheck.integrated_lufs} LUFS, ${finalAssemble.audioCheck.true_peak_dbtp} dBTP, silences=${finalAssemble.audioCheck.silence_windows.length}) gate`,
       });
+      const qaStartedMs = Date.now();
       const qa = await runFinalFrameVisionQa({
         qaBeatsPath: finalAssemble.qaSheets.beats,
         coverPath: finalAssemble.coverPath || path.join(epDir, "cover-9x16.jpg"),
@@ -961,8 +1042,56 @@ export async function startDeliverableProduction(params: {
         usage: renderUsage,
       });
 
+      nostaSteps.push({
+        id: "vision_qa",
+        name: "Multimodal Final-Frame Vision QA & Audio Gate",
+        kind: "agent",
+        role: "review",
+        status: qa.pass ? "complete" : "errored",
+        summary: `${qa.verdict} — ${qa.summary}`,
+        durationMs: Date.now() - qaStartedMs,
+        verdict: qa.pass ? "PASS" : "FAIL",
+        output: qa.summary,
+      });
+
       if (!qa.pass) {
         throw new Error(`Final-frame QA gate blocked delivery: ${qa.verdict} — ${qa.summary}`);
+      }
+
+      let nostaArtifactUrl: string | undefined;
+      if (nostaFlow) {
+        const pub = await publishNostaDeliverableArtifact({
+          flowId: nostaFlow.flowId,
+          creatorName: cast.displayName,
+          brandName: brand.brandName,
+          title: existing.title,
+          version: nextVersion,
+          episodeSlug: epSlug,
+          epDir,
+          durationSec: finalAssemble.durationSec,
+          lufs: finalAssemble.audioCheck.integrated_lufs ?? null,
+          truePeak: finalAssemble.audioCheck.true_peak_dbtp ?? null,
+          silenceCount: finalAssemble.audioCheck.silence_windows.length,
+          qaVerdict: qa.verdict,
+          qaSummary: qa.summary,
+          outfit,
+          brollUrl,
+          transcript: finalAssemble.transcript,
+        }).catch(() => null);
+        nostaArtifactUrl = pub?.artifactUrl;
+        nostaSteps.push({
+          id: "customer_approval",
+          name: "Client Cut Review & Approval",
+          kind: "approval",
+          status: "queued",
+          summary: `Awaiting ${brand.brandName} approval on cut v${nextVersion}`,
+          output: nostaArtifactUrl ? `Deliverable artifact: ${nostaArtifactUrl}` : "Cut in review",
+        });
+        await syncNostaProductionFlow({
+          flowId: nostaFlow.flowId,
+          status: "running",
+          steps: nostaSteps,
+        }).catch(() => {});
       }
 
       renderUsage.recordPinecone("upsert");
@@ -977,8 +1106,28 @@ export async function startDeliverableProduction(params: {
         qaSummary: qa.summary,
         transcript: finalAssemble.transcript,
         usage: usageSummary,
-        appendLog: `READY: ${finalAssemble.durationSec}s · ${finalAssemble.audioCheck.integrated_lufs} LUFS · ${finalAssemble.audioCheck.true_peak_dbtp} dBTP · silences=${finalAssemble.audioCheck.silence_windows.length} · QA=${qa.verdict} · raw=$${usageSummary.rawTotalUsd.toFixed(4)}`,
+        appendLog: `READY: ${finalAssemble.durationSec}s · ${finalAssemble.audioCheck.integrated_lufs} LUFS · ${finalAssemble.audioCheck.true_peak_dbtp} dBTP · silences=${finalAssemble.audioCheck.silence_windows.length} · QA=${qa.verdict} · raw=$${usageSummary.rawTotalUsd.toFixed(4)}${nostaArtifactUrl ? ` · Nosta=${nostaArtifactUrl}` : ""}`,
       });
+
+      const mergedEvidence: Record<string, unknown> = {
+        ...(evidence
+          ? {
+              url: evidence.url,
+              pageTitle: evidence.pageTitle,
+              sectionsCaptured: evidence.sections.map((s) => s.filename),
+              headingsCount: evidence.visibleHeadings.length,
+            }
+          : {}),
+        ...(nostaFlow
+          ? {
+              nosta: {
+                flowId: nostaFlow.flowId,
+                flowUrl: nostaFlow.flowUrl,
+                ...(nostaArtifactUrl ? { artifactUrl: nostaArtifactUrl } : {}),
+              },
+            }
+          : {}),
+      };
 
       store.transitionDeliverableStatus(existing.id, "in_review", {
         quoteId: acceptedQuote.id,
@@ -993,14 +1142,7 @@ export async function startDeliverableProduction(params: {
         qaVerdict: qa.verdict,
         qaSummary: qa.summary,
         lastError: "",
-        evidence: evidence
-          ? {
-              url: evidence.url,
-              pageTitle: evidence.pageTitle,
-              sectionsCaptured: evidence.sections.map((s) => s.filename),
-              headingsCount: evidence.visibleHeadings.length,
-            }
-          : undefined,
+        evidence: Object.keys(mergedEvidence).length > 0 ? mergedEvidence : undefined,
       });
 
       // Sync completed cut strictly into THIS customer's isolated Pinecone namespace
@@ -1019,6 +1161,21 @@ export async function startDeliverableProduction(params: {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       const usageSummary = renderUsage.summary();
+      if (nostaFlow) {
+        nostaSteps.push({
+          id: "render_error",
+          name: "Production Error",
+          kind: "command",
+          status: "errored",
+          summary: msg.slice(0, 180),
+          output: msg,
+        });
+        void syncNostaProductionFlow({
+          flowId: nostaFlow.flowId,
+          status: "errored",
+          steps: nostaSteps,
+        });
+      }
       store.updateRenderJob(jobId, {
         state: "failed",
         error: msg,
@@ -1604,7 +1761,7 @@ export async function runContractorTurn(params: {
     .slice(0, 6);
   const history = store.getMessages(params.threadId, 24);
 
-  const [weather, pineconeRecall] = await Promise.all([
+  const [weather, pineconeRecall, nostaSkillsBlock] = await Promise.all([
     cast.bible
       ? fetchCityWeather(
           cast.bible.city,
@@ -1613,6 +1770,7 @@ export async function runContractorTurn(params: {
         ).catch(() => null)
       : Promise.resolve(null),
     queryEpisodeMemory(store.pineconeNamespace, params.userMessage, 5),
+    renderCreatorNostaSkillsPrompt(),
   ]);
   if (pineconeRecall.source === "pinecone") {
     turnUsage.recordPinecone("query");
@@ -1638,6 +1796,9 @@ You MUST clearly and politely decline capturing these URLs right now (only publi
   const creatorPersonalityExcerpt = cast.personalityMd
     ? `\n\nPERSONA VOICE & PERSONALITY NOTES:\n${cast.personalityMd.slice(0, 1200)}`
     : "";
+  const loadedSkillsSection = nostaSkillsBlock
+    ? `\n\nLOADED CREATOR SKILLS (.nosta/extensions/ugc-creator):\n${nostaSkillsBlock}`
+    : "";
 
   const systemPrompt = `You ARE ${cast.displayName} — ${creatorArchetype}
 
@@ -1659,7 +1820,7 @@ HOW YOU ACTUALLY SOUND (ZERO AI ASSISTANT ENERGY):
   - Clients can customize your wardrobe, everyday accessories, and setting **to a reasonable PG, brand-safe extent** (e.g. smart-casual blazer, cozy knit/cardigan, streetwear hoodie, rain shell, camel coat, sunglasses, tote bag, iced coffee, laptop/phone prop, café/desk/street setting). Hard NO on anything NSFW, sexual, suggestive, lingerie, swimwear, or revealing — stay warm, firm, and professional.
 - **PRIVACY & ANTI-SLOP:**
   - Everything below comes ONLY from this authenticated client's isolated SQLite DB & Pinecone namespace. You have zero access to any other client's briefs, rates, or secrets — if asked about another brand's rates/projects, state plainly that every client workspace is completely private and isolated so you can't see other clients' details.
-  - Zero banned slop: never say "Great question!", "I'd be happy to help!", "Awesome, thanks for...", "Hey guys", "game-changer", "elevate", "unlock", "delve", "synergy", "As an AI". Never awkwardly narrate your outfit aloud.${creatorPersonalityExcerpt}${blockedPolicyNotice}
+  - Zero banned slop: never say "Great question!", "I'd be happy to help!", "Awesome, thanks for...", "Hey guys", "game-changer", "elevate", "unlock", "delve", "synergy", "As an AI". Never awkwardly narrate your outfit aloud.${creatorPersonalityExcerpt}${loadedSkillsSection}${blockedPolicyNotice}
 
 YOUR REAL WORLD TODAY (${creatorCity}):
 - Live weather: ${weather?.summary || creatorCity}

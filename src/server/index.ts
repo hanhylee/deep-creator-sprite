@@ -29,6 +29,10 @@ import {
 } from "../connectors/antigravity.ts";
 import { getConnectorSummary } from "../connectors/gateway.ts";
 import {
+  checkNostaConnector,
+  syncNostaProductionFlow,
+} from "../connectors/nosta.ts";
+import {
   checkBufferConnector,
   checkContextDevConnector,
   getGitHubUser,
@@ -189,9 +193,10 @@ export async function handleRequest(req: Request): Promise<Response> {
         detail: "unavailable",
       }));
       const activePersonaId = await getActivePersonaId();
-      const [brainDriver, antigravity] = await Promise.all([
+      const [brainDriver, antigravity, nosta] = await Promise.all([
         getActiveBrainDriver(),
         getAntigravityStatus(),
+        checkNostaConnector(),
       ]);
       return json({
         status: "ok",
@@ -201,6 +206,7 @@ export async function handleRequest(req: Request): Promise<Response> {
           driver: brainDriver,
           antigravity,
         },
+        nosta,
         zeroSecretsOnSprite: true,
         deterministicTenantIsolation: true,
         isolationModel: {
@@ -739,6 +745,28 @@ export async function handleRequest(req: Request): Promise<Response> {
           const deliverable = store.transitionDeliverableStatus(did, body.status, {
             revisionNotes: body.revisionNotes,
           });
+          if (deliverable.status === "approved") {
+            const nostaMeta = deliverable.evidence?.nosta as
+              | { flowId?: string }
+              | undefined;
+            if (nostaMeta?.flowId) {
+              void syncNostaProductionFlow({
+                flowId: nostaMeta.flowId,
+                status: "complete",
+                steps: [
+                  {
+                    id: "customer_approval",
+                    name: "Client Cut Review & Approval",
+                    kind: "approval",
+                    status: "complete",
+                    actor: auth.email,
+                    summary: `Approved cut v${deliverable.version} by ${auth.email}`,
+                    output: `Deliverable ${deliverable.id} approved`,
+                  },
+                ],
+              });
+            }
+          }
           if (store.getThread(deliverable.threadId)) {
             const label =
               deliverable.status === "brief_locked"
