@@ -31,22 +31,44 @@ interface JsonRpcRequest {
   params?: Record<string, unknown>;
 }
 
+const SUPPORTED_PROTOCOL_VERSIONS = new Set(["2025-06-18", "2025-03-26"]);
+const DEFAULT_PROTOCOL_VERSION = "2025-06-18";
+
+function negotiateProtocolVersion(requested: unknown): string {
+  if (typeof requested === "string") {
+    const trimmed = requested.trim();
+    if (SUPPORTED_PROTOCOL_VERSIONS.has(trimmed)) {
+      return trimmed;
+    }
+  }
+  return DEFAULT_PROTOCOL_VERSION;
+}
+
+function getMcpServerName(): string {
+  return (process.env.MCP_SERVER_NAME || "creator-studio-mcp").trim() || "creator-studio-mcp";
+}
+
+function getPublicWorkspaceUrl(): string | null {
+  const trimmed = process.env.PUBLIC_WORKSPACE_URL?.trim();
+  return trimmed ? trimmed : null;
+}
+
 /**
  * Authenticated Multi-Tenant Streamable HTTP MCP Endpoint (`POST /mcp`).
  *
  * Security boundary:
- * - Public (unauthenticated): ONLY `get_creator_profile` (the active creator's public Cast Bible,
- *   live local weather, standard indie UGC rate card).
+ * - Non-owner callers see ONLY the 5 brand tools (`get_creator_profile`, `list_my_threads`,
+ *   `talk_to_creator`, `get_my_context_layer`, `get_my_render_job`).
  * - Authenticated Customer (`Authorization: Bearer <customer-token>` or session cookie):
- *   Strictly scoped to THAT customer's isolated `CustomerStore` (`state.sqlite` + `cust:<id>`).
+ *   Strictly scoped to THAT customer's isolated workspace.
  * - Authenticated Owner (`X-Owner-Token: <owner-token>`):
- *   Studio status, checkpoints, routines, and autonomous heartbeat.
+ *   All 9 tools, including studio status, checkpoints, routines, and autonomous heartbeat.
  */
-const MCP_TOOLS = [
+const BRAND_MCP_TOOLS = [
   {
     name: "get_creator_profile",
     description:
-      "Public read-only portfolio: inspect the active creator's Cast Bible, live local weather, today's weather-matched outfit, and standard indie UGC contractor rate card.",
+      "Public read-only portfolio: inspect the active creator's public profile, live local weather, today's weather-matched outfit, and standard indie UGC contractor rate card.",
     inputSchema: { type: "object", properties: {} },
   },
   {
@@ -58,7 +80,7 @@ const MCP_TOOLS = [
   {
     name: "talk_to_creator",
     description:
-      "[Requires Customer Auth] Start or continue a threaded discussion with the active UGC creator (negotiate quotes, refine talking points, or pitch creative briefs) inside your isolated customer context layer.",
+      "[Requires Customer Auth] Start or continue a threaded discussion with the active UGC creator (negotiate quotes, refine talking points, or pitch creative briefs) inside your isolated brand workspace.",
     inputSchema: {
       type: "object",
       properties: {
@@ -95,6 +117,9 @@ const MCP_TOOLS = [
       required: ["jobId"],
     },
   },
+];
+
+const OWNER_MCP_TOOLS = [
   {
     name: "owner_studio_status",
     description:
@@ -132,6 +157,10 @@ const MCP_TOOLS = [
   },
 ];
 
+function getVisibleTools(isOwner: boolean) {
+  return isOwner ? [...BRAND_MCP_TOOLS, ...OWNER_MCP_TOOLS] : BRAND_MCP_TOOLS;
+}
+
 async function callMcpTool(
   name: string,
   args: Record<string, unknown>,
@@ -168,7 +197,7 @@ async function callMcpTool(
         turnaroundHours: 48,
       },
       privacyModel:
-        "Deterministic per-customer SQLite + isolated Pinecone namespace (cust:<customerId>) + signed HttpOnly/Bearer auth",
+        "Isolated per-brand workspace with authenticated access",
     };
   }
 
@@ -189,18 +218,18 @@ async function callMcpTool(
     if (name === "list_my_threads") {
       return {
         customerId: store.customerId,
-        pineconeNamespace: store.pineconeNamespace,
         threads: store.listThreads(),
       };
     }
 
     if (name === "get_my_context_layer") {
+      const workspaceUrl = getPublicWorkspaceUrl();
       return {
         isolation: {
           customerId: store.customerId,
-          sqliteFile: `tenants/${store.customerId}/state.sqlite`,
-          pineconeNamespace: store.pineconeNamespace,
+          workspaceScope: "isolated-brand-workspace",
         },
+        ...(workspaceUrl ? { workspaceUrl } : {}),
         brandProfile: store.getBrandProfile(),
         talkingPoints: store.listTalkingPoints(40),
         quotes: store.listQuotes(),
@@ -250,7 +279,9 @@ async function callMcpTool(
       } else if (!store.getThread(threadId)) {
         throw new Error("Thread not found in your authenticated workspace");
       }
-      return runContractorTurn({ auth, threadId, userMessage: message });
+      const turnResult = await runContractorTurn({ auth, threadId, userMessage: message });
+      const workspaceUrl = getPublicWorkspaceUrl();
+      return workspaceUrl ? { ...turnResult, workspaceUrl } : turnResult;
     }
   }
 
@@ -299,13 +330,15 @@ async function callMcpTool(
 
 export async function handleMcpRequest(req: Request): Promise<Response> {
   if (req.method === "GET") {
+    const isOwner = await authenticateOwner(req);
+    const visibleTools = getVisibleTools(isOwner);
     return new Response(
       JSON.stringify({
-        name: "deep-creator-sprite",
+        name: getMcpServerName(),
         protocol: "mcp-streamable-http",
-        protocolVersion: "2025-03-26",
-        privacyModel: "deterministic-per-customer-sqlite-and-pinecone-namespace",
-        tools: MCP_TOOLS.map((t) => t.name),
+        protocolVersion: negotiateProtocolVersion(req.headers.get("mcp-protocol-version")),
+        privacyModel: "isolated-per-brand-workspace",
+        tools: visibleTools.map((t) => t.name),
       }),
       { headers: { "Content-Type": "application/json" } },
     );
@@ -325,6 +358,14 @@ export async function handleMcpRequest(req: Request): Promise<Response> {
     );
   }
 
+  if (
+    typeof body.method === "string" &&
+    body.method.startsWith("notifications/") &&
+    body.id === undefined
+  ) {
+    return new Response(null, { status: 202 });
+  }
+
   const id = body.id ?? null;
 
   if (body.method === "initialize") {
@@ -333,24 +374,27 @@ export async function handleMcpRequest(req: Request): Promise<Response> {
         jsonrpc: "2.0",
         id,
         result: {
-          protocolVersion: "2025-03-26",
+          protocolVersion: negotiateProtocolVersion(
+            body.params?.protocolVersion ?? req.headers.get("mcp-protocol-version"),
+          ),
           capabilities: { tools: {} },
-          serverInfo: { name: "deep-creator-sprite", version: "1.0.0" },
+          serverInfo: { name: getMcpServerName(), version: "1.0.0" },
         },
       }),
       { headers: { "Content-Type": "application/json" } },
     );
   }
 
-  if (body.method === "notifications/initialized" || body.method === "ping") {
+  if (body.method === "ping") {
     return new Response(JSON.stringify({ jsonrpc: "2.0", id, result: {} }), {
       headers: { "Content-Type": "application/json" },
     });
   }
 
   if (body.method === "tools/list") {
+    const isOwner = await authenticateOwner(req);
     return new Response(
-      JSON.stringify({ jsonrpc: "2.0", id, result: { tools: MCP_TOOLS } }),
+      JSON.stringify({ jsonrpc: "2.0", id, result: { tools: getVisibleTools(isOwner) } }),
       { headers: { "Content-Type": "application/json" } },
     );
   }
