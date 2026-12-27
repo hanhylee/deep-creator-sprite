@@ -714,7 +714,11 @@ describe("Deterministic Multi-Tenant Privacy, Contractor Lifecycle & Recovery", 
     expect(html).toContain("Acme &lt;Test&gt;");
     expect(html).toContain("-14.60 LUFS");
     expect(html).toContain("<video controls");
-    const noConn = await startNostaProductionFlow({
+
+    // 7. Composable ProductionConfig layering, Nosta local/YAML flow payload builders, & owner clip routes
+    const { mergeProductionConfig, resolveProductionConfig } = await import("../src/media/pipeline.ts");
+    const { buildNostaFlowCreateBody } = await import("../src/connectors/nosta.ts");
+    const localFlow = buildNostaFlowCreateBody({
       deliverableId: "del_test",
       version: 1,
       title: "45s Cut",
@@ -723,11 +727,8 @@ describe("Deterministic Multi-Tenant Privacy, Contractor Lifecycle & Recovery", 
       episodeSlug: "2026-12-26-acme-cut-v1",
       briefSummary: "Test brief",
     });
-    expect(noConn).toBeNull();
-
-    // 7. Composable ProductionConfig layering, Nosta YAML workflow payload builder, & owner clip routes
-    const { mergeProductionConfig, resolveProductionConfig } = await import("../src/media/pipeline.ts");
-    const { buildNostaFlowCreateBody } = await import("../src/connectors/nosta.ts");
+    expect(localFlow.body.mode).toBe("local");
+    expect(String(localFlow.body.name).length).toBeLessThanOrEqual(80);
     const composed = mergeProductionConfig(
       { bRoll: { provider: "scrolling_video", durationSec: 4.5 }, audio: { ambientDb: -34 } },
       { aRoll: { provider: "external_clips" }, execution: { mode: "nosta_workflow", nostaDefinition: "produce_ugc_short" } },
