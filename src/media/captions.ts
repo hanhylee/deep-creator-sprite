@@ -1,6 +1,10 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { assertSafePublicUrl, isBlockedHostname } from "../security/urlGuard.ts";
+import {
+  assertSafePublicUrl,
+  isBlockedHostname,
+  startSafeEgressProxy,
+} from "../security/urlGuard.ts";
 
 async function getChromium() {
   const pw = await import("playwright");
@@ -260,30 +264,114 @@ export async function renderEditorialCover(params: {
 }
 
 /**
+ * Render a 540x960 transparent PNG watermark overlay for lower-resolution review previews
+ * via local headless Chromium (zero external network, zero FFmpeg drawtext/fontconfig).
+ */
+export async function renderPreviewWatermarkPng(params: {
+  outPath: string;
+  handle: string;
+}): Promise<string> {
+  const cleanHandle = (params.handle || "@creator").trim();
+  const label = `PREVIEW · ${cleanHandle}`;
+  const browser = await (await getChromium()).launch({ headless: true });
+  try {
+    const context = await browser.newContext({
+      viewport: { width: 540, height: 960 },
+      deviceScaleFactor: 1,
+    });
+    const page = await context.newPage();
+    await page.setContent(`<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 540px; height: 960px;
+    background: transparent;
+    overflow: hidden;
+    position: relative;
+    font-family: "Liberation Sans", "DejaVu Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  }
+  .corner-pill {
+    position: absolute;
+    top: 26px;
+    left: 22px;
+    padding: 6px 13px;
+    border-radius: 999px;
+    background: rgba(10, 12, 16, 0.48);
+    border: 1px solid rgba(255, 255, 255, 0.24);
+    color: rgba(255, 255, 255, 0.82);
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+  .diag {
+    position: absolute;
+    left: 50%;
+    top: 48%;
+    transform: translate(-50%, -50%) rotate(-28deg);
+    white-space: nowrap;
+    font-size: 28px;
+    font-weight: 800;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: rgba(255, 255, 255, 0.22);
+    text-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+  }
+</style>
+</head>
+<body>
+  <div class="corner-pill">${escapeHtml(label)}</div>
+  <div class="diag">${escapeHtml(label)}</div>
+</body>
+</html>`);
+    await fs.mkdir(path.dirname(params.outPath), { recursive: true });
+    await page.screenshot({ path: params.outPath, omitBackground: true });
+    return params.outPath;
+  } finally {
+    await browser.close();
+  }
+}
+
+/**
  * Capture a chrome-free 9:16 documentary web B-roll clip (or PNG) inside the Sprite.
  * Hides site navbars/headers/footers and frames the receipt cleanly in the upper-middle
  * safe area (y=160..1120) above lower-third kinetic captions.
  */
-async function attachPublicHttpsRouteGuard(page: {
-  route: (
-    url: string,
-    handler: (route: {
-      request: () => { url: () => string };
-      abort: (reason?: string) => Promise<void>;
-      continue: () => Promise<void>;
-    }) => Promise<void>,
-  ) => Promise<unknown>;
-}): Promise<void> {
+async function attachPublicHttpsRouteGuard(
+  page: {
+    mainFrame: () => unknown;
+    route: (
+      url: string,
+      handler: (route: {
+        request: () => { url: () => string; frame: () => unknown };
+        abort: (reason?: string) => Promise<void>;
+        continue: () => Promise<void>;
+      }) => Promise<void>,
+    ) => Promise<unknown>;
+  },
+  mainOrigin: string,
+): Promise<void> {
   // Per-capture DNS safety cache so every navigation, redirect, AND subresource enforces
   // HTTPS-only + DNS-to-public-IP verification before Chromium fetches a single byte.
   const hostSafetyCache = new Map<string, boolean>();
   await page.route("**/*", async (route) => {
     try {
-      const reqUrl = new URL(route.request().url());
+      const req = route.request();
+      const reqUrl = new URL(req.url());
       if (reqUrl.protocol === "data:" || reqUrl.protocol === "blob:") {
         return route.continue();
       }
       if (reqUrl.protocol !== "https:" || isBlockedHostname(reqUrl.hostname)) {
+        return route.abort("blockedbyclient");
+      }
+      let isSubframe = false;
+      try {
+        isSubframe = req.frame() !== page.mainFrame();
+      } catch {}
+      if (isSubframe && reqUrl.origin !== mainOrigin) {
         return route.abort("blockedbyclient");
       }
       const host = reqUrl.hostname.toLowerCase();
@@ -313,8 +401,14 @@ export async function captureWebBroll(params: {
   // Deterministic SSRF guard: block sprite.internal, localhost, private/metadata IPs
   const safeUrl = await assertSafePublicUrl(params.url);
 
-  const browser = await (await getChromium()).launch({ headless: true });
+  const egress = await startSafeEgressProxy();
+  let browser: Awaited<ReturnType<Awaited<ReturnType<typeof getChromium>>["launch"]>> | null = null;
   try {
+    browser = await (await getChromium()).launch({
+      headless: true,
+      proxy: { server: egress.url, bypass: "<-loopback>" },
+      args: ["--disable-quic"],
+    });
     const context = await browser.newContext({
       viewport: { width: 540, height: 960 },
       deviceScaleFactor: 2,
@@ -322,7 +416,7 @@ export async function captureWebBroll(params: {
         "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
     });
     const page = await context.newPage();
-    await attachPublicHttpsRouteGuard(page);
+    await attachPublicHttpsRouteGuard(page, safeUrl.origin);
     await page.goto(safeUrl.toString(), {
       waitUntil: "domcontentloaded",
       timeout: 20_000,
@@ -345,7 +439,8 @@ export async function captureWebBroll(params: {
     await page.screenshot({ path: params.outPngPath, fullPage: false });
     return { path: params.outPngPath, pageTitle };
   } finally {
-    await browser.close();
+    await browser?.close();
+    await egress.close();
   }
 }
 
@@ -381,7 +476,8 @@ export async function captureScrollingWebBroll(params: {
   const rawVideoDir = path.join(params.outDir, ".raw-video");
   await fs.mkdir(rawVideoDir, { recursive: true });
 
-  const browser = await (await getChromium()).launch({ headless: true });
+  const egress = await startSafeEgressProxy();
+  let browser: Awaited<ReturnType<Awaited<ReturnType<typeof getChromium>>["launch"]>> | null = null;
   let rawVideoPath: string | null = null;
   let pageTitle = "";
   let finalUrl = safeUrl.toString();
@@ -390,6 +486,11 @@ export async function captureScrollingWebBroll(params: {
   const sections: MultiSectionWebCapture["sections"] = [];
 
   try {
+    browser = await (await getChromium()).launch({
+      headless: true,
+      proxy: { server: egress.url, bypass: "<-loopback>" },
+      args: ["--disable-quic"],
+    });
     const context = await browser.newContext({
       viewport: { width: 540, height: 960 },
       deviceScaleFactor: 1,
@@ -401,7 +502,7 @@ export async function captureScrollingWebBroll(params: {
         "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
     });
     const page = await context.newPage();
-    await attachPublicHttpsRouteGuard(page);
+    await attachPublicHttpsRouteGuard(page, safeUrl.origin);
     await page.goto(safeUrl.toString(), {
       waitUntil: "domcontentloaded",
       timeout: 22_000,
@@ -490,7 +591,8 @@ export async function captureScrollingWebBroll(params: {
       rawVideoPath = await vid.path();
     }
   } finally {
-    await browser.close();
+    await browser?.close();
+    await egress.close();
   }
 
   let scrollingVideo: MultiSectionWebCapture["scrollingVideo"];
@@ -563,8 +665,14 @@ export async function captureMultiSectionWebBroll(params: {
   const safeUrl = await assertSafePublicUrl(params.url);
   await fs.mkdir(params.outDir, { recursive: true });
 
-  const browser = await (await getChromium()).launch({ headless: true });
+  const egress = await startSafeEgressProxy();
+  let browser: Awaited<ReturnType<Awaited<ReturnType<typeof getChromium>>["launch"]>> | null = null;
   try {
+    browser = await (await getChromium()).launch({
+      headless: true,
+      proxy: { server: egress.url, bypass: "<-loopback>" },
+      args: ["--disable-quic"],
+    });
     const context = await browser.newContext({
       viewport: { width: 540, height: 960 },
       deviceScaleFactor: 2,
@@ -572,7 +680,7 @@ export async function captureMultiSectionWebBroll(params: {
         "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
     });
     const page = await context.newPage();
-    await attachPublicHttpsRouteGuard(page);
+    await attachPublicHttpsRouteGuard(page, safeUrl.origin);
     await page.goto(safeUrl.toString(), {
       waitUntil: "domcontentloaded",
       timeout: 22_000,
@@ -652,7 +760,8 @@ export async function captureMultiSectionWebBroll(params: {
       visibleExcerpt: extracted.bodyText,
     };
   } finally {
-    await browser.close();
+    await browser?.close();
+    await egress.close();
   }
 }
 

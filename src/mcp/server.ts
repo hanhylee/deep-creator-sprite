@@ -19,7 +19,10 @@ import {
 import { createSpriteCheckpoint } from "../pipeline/studio.ts";
 import { createRoutine, listRoutines } from "../agent/routines.ts";
 import { runAutonomousHeartbeat } from "../agent/heartbeat.ts";
+import { RateLimiter } from "../security/urlGuard.ts";
 import { openCustomerStore } from "../storage/customerStore.ts";
+
+const mcpMessageLimiter = new RateLimiter(30, 5 * 60_000);
 
 interface JsonRpcRequest {
   jsonrpc?: string;
@@ -55,7 +58,7 @@ const MCP_TOOLS = [
   {
     name: "talk_to_creator",
     description:
-      "[Requires Customer Auth] Start or continue a threaded discussion with the active UGC creator (negotiate quotes, refine talking points, push back on scripts, or trigger a 9:16 video render) inside your isolated customer context layer.",
+      "[Requires Customer Auth] Start or continue a threaded discussion with the active UGC creator (negotiate quotes, refine talking points, or pitch creative briefs) inside your isolated customer context layer.",
     inputSchema: {
       type: "object",
       properties: {
@@ -155,11 +158,12 @@ async function callMcpTool(
       recommendedOutfitToday: pickOutfitForWeather(cast, weather),
       profileCardUrl: `/api/cast/${cast.id}/file/profile-card.png`,
       rateCard: {
-        base45sOrganicUsd: 350,
-        paidUsage30dUsd: 150,
-        paidUsage90dUsd: 300,
-        rawFootageUsd: 100,
-        bundle3DiscountPct: 15,
+        engagementDepositUsd: 49,
+        depositCreditedTowardLicense: true,
+        base45sOrganicUsd: 199,
+        darkPosting30dUsd: 299,
+        darkPosting90dUsd: 399,
+        rawFootageUsd: 75,
         revisionsIncluded: 1,
         turnaroundHours: 48,
       },
@@ -213,6 +217,7 @@ async function callMcpTool(
         mediaUrls:
           job.state === "ready"
             ? {
+                previewVideo: `/api/tenant/media/${job.episodeSlug}/preview.mp4`,
                 video: `/api/tenant/media/${job.episodeSlug}/final.mp4`,
                 cover: `/api/tenant/media/${job.episodeSlug}/cover-9x16.jpg`,
                 qaBeats: `/api/tenant/media/${job.episodeSlug}/qa/qa-beats.png`,
@@ -224,6 +229,15 @@ async function callMcpTool(
     if (name === "talk_to_creator") {
       const message = String(args.message || "").trim();
       if (!message) throw new Error("message is required");
+      if (message.length > 2000) {
+        throw new Error("message exceeds 2000 character limit");
+      }
+      const lim = mcpMessageLimiter.allow(`mcp_msg:${auth.customerId}`);
+      if (!lim.ok) {
+        throw new Error(
+          `Rate limit reached for this workspace. Try again in ${lim.retryAfterSec}s.`,
+        );
+      }
       let threadId = args.threadId ? String(args.threadId) : "";
       if (!threadId) {
         const created = store.createThread({

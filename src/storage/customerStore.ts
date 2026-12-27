@@ -521,13 +521,12 @@ export class CustomerStore {
   }
 
   private recoverInterruptedJobs(): void {
+    const now = new Date().toISOString();
     const stale = this.db
       .query(
-        "SELECT id, thread_id, deliverable_id, episode_slug, logs_json FROM render_jobs WHERE state IN ('idle', 'capturing_evidence', 'producing_assets', 'assembling', 'qa_checking')",
+        "SELECT id, thread_id, deliverable_id, episode_slug, logs_json FROM render_jobs WHERE state IN ('idle', 'queued', 'running', 'capturing_evidence', 'producing_assets', 'assembling', 'qa_checking')",
       )
       .all() as Array<Record<string, string>>;
-    if (stale.length === 0) return;
-    const now = new Date().toISOString();
     for (const row of stale) {
       const logs = JSON.parse(row.logs_json || "[]") as string[];
       logs.push(`[${now.slice(11, 19)}] Interrupted by process restart — safe to retry.`);
@@ -560,6 +559,41 @@ export class CustomerStore {
         row.thread_id,
         "deliverable_failed",
         `Recovered interrupted job ${row.id} (${row.episode_slug})`,
+      );
+    }
+
+    // Second sweep (always runs): roll back any orphaned 'producing' deliverables lacking an active render_jobs row
+    const orphanedDeliverables = this.db
+      .query(
+        `SELECT id, thread_id, episode_slug, revision_notes
+         FROM deliverables
+         WHERE status = 'producing'
+           AND NOT EXISTS (
+             SELECT 1 FROM render_jobs r
+             WHERE r.deliverable_id = deliverables.id
+               AND r.state IN ('idle', 'queued', 'running', 'capturing_evidence', 'producing_assets', 'assembling', 'qa_checking')
+           )`,
+      )
+      .all() as Array<Record<string, string>>;
+    for (const del of orphanedDeliverables) {
+      const rollbackStatus =
+        (del.revision_notes || "").trim().length > 0
+          ? "revision_requested"
+          : "brief_locked";
+      this.db
+        .query(
+          "UPDATE deliverables SET status = ?, last_error = ?, updated_at = ? WHERE id = ? AND status = 'producing'",
+        )
+        .run(
+          rollbackStatus,
+          "Previous render interrupted before job creation — safe to retry.",
+          now,
+          del.id,
+        );
+      this.logInteraction(
+        del.thread_id,
+        "deliverable_failed",
+        `Recovered orphaned producing deliverable ${del.id} (${del.episode_slug}) -> ${rollbackStatus}`,
       );
     }
   }
@@ -869,14 +903,16 @@ export class CustomerStore {
   getAcceptedQuote(preferredQuoteId?: string, threadId?: string): ContractorQuote | null {
     const accepted = this.listQuotes().filter((q) => q.status === "accepted");
     if (preferredQuoteId) {
-      const exact = accepted.find((q) => q.id === preferredQuoteId);
-      if (exact) return exact;
+      return (
+        accepted.find(
+          (q) => q.id === preferredQuoteId && (!threadId || q.threadId === threadId),
+        ) ?? null
+      );
     }
     if (threadId) {
-      const inThread = accepted.find((q) => q.threadId === threadId);
-      if (inThread) return inThread;
+      return accepted.find((q) => q.threadId === threadId) ?? null;
     }
-    return accepted[0] ?? null;
+    return null;
   }
 
   /**
@@ -1036,6 +1072,145 @@ export class CustomerStore {
 
   getDeliverable(id: string): TenantDeliverable | null {
     return this.listDeliverables().find((d) => d.id === id) ?? null;
+  }
+
+  /**
+   * Synchronous atomic SQLite claim for starting deliverable production.
+   * Prevents concurrent POST /produce race conditions before any async work begins.
+   */
+  claimDeliverableForProduction(id: string): {
+    claimed: boolean;
+    previousStatus?: DeliverableStatus;
+  } {
+    const tx = this.db.transaction((deliverableId: string) => {
+      const row = this.db
+        .query("SELECT status FROM deliverables WHERE id = ?")
+        .get(deliverableId) as { status?: string } | null;
+      if (!row?.status) {
+        return { claimed: false as const };
+      }
+      const previousStatus = row.status as DeliverableStatus;
+      if (previousStatus !== "brief_locked" && previousStatus !== "revision_requested") {
+        return { claimed: false as const, previousStatus };
+      }
+      const now = new Date().toISOString();
+      const res = this.db
+        .query(
+          "UPDATE deliverables SET status = 'producing', updated_at = ? WHERE id = ? AND status IN ('brief_locked', 'revision_requested')",
+        )
+        .run(now, deliverableId);
+      if (res.changes !== 1) {
+        return { claimed: false as const, previousStatus };
+      }
+      return { claimed: true as const, previousStatus };
+    });
+    return tx(id);
+  }
+
+  rollbackDeliverableProductionClaim(
+    id: string,
+    restoreStatus: DeliverableStatus,
+  ): void {
+    if (restoreStatus !== "brief_locked" && restoreStatus !== "revision_requested") {
+      throw new Error(`Invalid rollback status: ${restoreStatus}`);
+    }
+    const now = new Date().toISOString();
+    this.db
+      .query(
+        "UPDATE deliverables SET status = ?, updated_at = ? WHERE id = ? AND status = 'producing'",
+      )
+      .run(restoreStatus, now, id);
+  }
+
+  /**
+   * Updates production job metadata on a deliverable already atomically claimed in 'producing'
+   * state without re-entering DELIVERABLE_TRANSITIONS (`producing -> producing`).
+   */
+  attachProductionJob(
+    id: string,
+    meta: {
+      episodeSlug: string;
+      outfit: string;
+      productionConfigJson?: string;
+      activeJobId?: string;
+      quoteId?: string;
+      version?: number;
+      revisionNotes?: string;
+      lastError?: string;
+    },
+  ): TenantDeliverable {
+    const existing = this.getDeliverable(id);
+    if (!existing) throw new Error(`Deliverable not found: ${id}`);
+    if (existing.status !== "producing") {
+      throw new Error(
+        `Cannot attach production job to deliverable ${id} in status '${existing.status}' (expected 'producing').`,
+      );
+    }
+    const now = new Date().toISOString();
+    const res = this.db
+      .query(
+        `UPDATE deliverables
+         SET quote_id=?, version=?, episode_slug=?, outfit=?, job_id=?, revision_notes=?, last_error=?, updated_at=?
+         WHERE id=? AND status='producing'`,
+      )
+      .run(
+        meta.quoteId ?? existing.quoteId ?? null,
+        meta.version ?? existing.version,
+        meta.episodeSlug,
+        meta.outfit,
+        meta.activeJobId ?? existing.jobId ?? null,
+        meta.revisionNotes ?? existing.revisionNotes,
+        meta.lastError ?? "",
+        now,
+        id,
+      );
+    if (res.changes !== 1) {
+      throw new Error(`Failed to attach production job to deliverable ${id}`);
+    }
+    this.logInteraction(
+      existing.threadId,
+      "deliverable_updated",
+      `Deliverable ${existing.id} (v${meta.version ?? existing.version}) -> producing${meta.activeJobId ? ` (job ${meta.activeJobId})` : ""}`,
+    );
+    return this.getDeliverable(id)!;
+  }
+
+  /**
+   * Uncapped lookup mapping any episode slug (v1, v2, ...) to its deliverable metadata
+   * for edge license verification.
+   */
+  lookupMediaMetaBySlug(
+    slug: string,
+  ): { deliverableId: string; version: number; episodeSlug: string } | null {
+    const jobRow = this.db
+      .query(
+        "SELECT deliverable_id, version, episode_slug FROM render_jobs WHERE episode_slug = ? ORDER BY started_at DESC LIMIT 1",
+      )
+      .get(slug) as
+      | { deliverable_id?: string; version?: number; episode_slug?: string }
+      | null;
+    if (jobRow?.deliverable_id) {
+      return {
+        deliverableId: String(jobRow.deliverable_id),
+        version: Number(jobRow.version || 1),
+        episodeSlug: String(jobRow.episode_slug || slug),
+      };
+    }
+    const delRow = this.db
+      .query(
+        "SELECT id, version, episode_slug FROM deliverables WHERE episode_slug = ? LIMIT 1",
+      )
+      .get(slug) as
+      | { id?: string; version?: number; episode_slug?: string }
+      | null;
+    if (delRow?.id) {
+      return {
+        deliverableId: String(delRow.id),
+        version: Number(delRow.version || 1),
+        episodeSlug: String(delRow.episode_slug || slug),
+      };
+    }
+    return null;
   }
 
   createPitchedDeliverable(params: {

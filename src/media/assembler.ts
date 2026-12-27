@@ -9,6 +9,7 @@ import {
 import {
   renderCaptionFrames,
   renderEditorialCover,
+  renderPreviewWatermarkPng,
   type CaptionEvent,
 } from "./captions.ts";
 
@@ -66,6 +67,8 @@ export interface AudioCheckReport {
 
 export interface AssembleResult {
   finalMp4: string;
+  videoPath: string;
+  previewPath: string;
   coverPath?: string;
   durationSec: number;
   clipCount: number;
@@ -589,6 +592,7 @@ export async function assembleEpisode(
   epDir: string,
   plan: AssemblePlan,
   personaName?: string,
+  watermarkHandle?: string,
 ): Promise<AssembleResult> {
   const clipsDir = path.join(epDir, "clips");
   const brollDir = path.join(epDir, "broll");
@@ -960,6 +964,44 @@ export async function assembleEpisode(
       finalMp4,
     ]);
 
+    // Generate watermarked 540x960 review preview alongside clean 1080x1920 final.mp4
+    const previewPath = path.join(epDir, "preview.mp4");
+    const watermarkPng = path.join(work, "preview-watermark.png");
+    const handle =
+      (watermarkHandle || "").trim() ||
+      (personaName
+        ? `@${personaName.toLowerCase().replace(/[^a-z0-9]+/g, "")}`
+        : "@creator");
+    await renderPreviewWatermarkPng({ outPath: watermarkPng, handle });
+    await execOrThrow("ffmpeg", [
+      "-y",
+      "-i",
+      finalMp4,
+      "-i",
+      watermarkPng,
+      "-filter_complex",
+      "[0:v]scale=540:960:flags=lanczos[scaled];[scaled][1:v]overlay=0:0[vprev]",
+      "-map",
+      "[vprev]",
+      "-map",
+      "0:a?",
+      "-c:v",
+      "libx264",
+      "-crf",
+      "24",
+      "-preset",
+      "veryfast",
+      "-pix_fmt",
+      "yuv420p",
+      "-c:a",
+      "aac",
+      "-b:a",
+      "96k",
+      "-movflags",
+      "+faststart",
+      previewPath,
+    ]);
+
     // Optional editorial 9:16 cover image
     let coverPath: string | undefined;
     if (plan.cover) {
@@ -985,6 +1027,8 @@ export async function assembleEpisode(
 
     return {
       finalMp4,
+      videoPath: finalMp4,
+      previewPath,
       coverPath,
       durationSec: audioCheck.duration_sec ?? totalDur,
       clipCount: n,

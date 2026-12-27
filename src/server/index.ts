@@ -78,6 +78,16 @@ const PUBLIC_DIR = path.resolve(process.cwd(), "public");
 // Rate limiters: protect LLM/render spend on public URL without impeding demos
 const messageLimiter = new RateLimiter(30, 5 * 60_000); // 30 turns per 5 min per customer
 const authLimiter = new RateLimiter(30, 5 * 60_000); // 30 auth attempts per 5 min per IP
+const produceLimiter = new RateLimiter(3, 10 * 60_000); // 3 production starts per 10 min per customer
+
+// Exact allowlist of customer-accessible files within an episode directory
+const ALLOWED_TENANT_MEDIA_PATHS = new Set([
+  "preview.mp4",
+  "final.mp4",
+  "cover-9x16.jpg",
+  "qa/qa-beats.png",
+  "qa/qa-phone-360.png",
+]);
 
 function json(data: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
   return new Response(JSON.stringify(data, null, 2), {
@@ -99,8 +109,11 @@ function safeSegment(seg: string): string {
 }
 
 function clientIp(req: Request): string {
-  const xf = req.headers.get("fly-client-ip") || req.headers.get("x-forwarded-for") || "";
-  return xf.split(",")[0]?.trim() || "local";
+  return (
+    req.headers.get("fly-client-ip")?.trim() ||
+    req.headers.get("cf-connecting-ip")?.trim() ||
+    "direct"
+  );
 }
 
 async function listSpriteCheckpoints(): Promise<string> {
@@ -185,6 +198,17 @@ export async function handleRequest(req: Request): Promise<Response> {
     }
 
     if (pathname === "/api/health" && req.method === "GET") {
+      return json({
+        ok: true,
+        service: "deep-creator-sprite",
+        status: "ok",
+      });
+    }
+
+    if (pathname === "/api/owner/health" && req.method === "GET") {
+      if (!(await authenticateOwner(req))) {
+        return json({ error: "Owner token required" }, 403);
+      }
       const connectors = await getConnectorSummary();
       const ghUser = await getGitHubUser().catch(() => null);
       const buffer = await checkBufferConnector().catch(() => ({
@@ -204,6 +228,7 @@ export async function handleRequest(req: Request): Promise<Response> {
         resolveProductionConfig({ castDir: path.join(CAST_ROOT, activePersonaId) }),
       ]);
       return json({
+        ok: true,
         status: "ok",
         service: "deep-creator-sprite",
         activePersonaId,
@@ -341,6 +366,12 @@ export async function handleRequest(req: Request): Promise<Response> {
     // 3. CUSTOMER AUTHENTICATION (REGISTER / LOGIN / DEMO / LOGOUT / ME)
     // -----------------------------------------------------------------------
     if (pathname === "/api/auth/register" && req.method === "POST") {
+      if (process.env.REQUIRE_GATEWAY_AUTH === "1") {
+        return json(
+          { error: "Direct authentication is disabled; authenticate through the gateway." },
+          403,
+        );
+      }
       const lim = authLimiter.allow(`reg:${clientIp(req)}`);
       if (!lim.ok) {
         return json({ error: "Too many auth requests, try again shortly." }, 429, {
@@ -397,6 +428,12 @@ export async function handleRequest(req: Request): Promise<Response> {
     }
 
     if (pathname === "/api/auth/login" && req.method === "POST") {
+      if (process.env.REQUIRE_GATEWAY_AUTH === "1") {
+        return json(
+          { error: "Direct authentication is disabled; authenticate through the gateway." },
+          403,
+        );
+      }
       const lim = authLimiter.allow(`login:${clientIp(req)}`);
       if (!lim.ok) {
         return json({ error: "Too many login attempts, try again shortly." }, 429, {
@@ -435,6 +472,15 @@ export async function handleRequest(req: Request): Promise<Response> {
     }
 
     if (pathname === "/api/auth/demo" && req.method === "POST") {
+      if (process.env.ENABLE_DEMO_AUTH !== "1") {
+        return json({ error: "Demo authentication is disabled" }, 403);
+      }
+      const lim = authLimiter.allow(`demo:${clientIp(req)}`);
+      if (!lim.ok) {
+        return json({ error: "Too many auth requests, try again shortly." }, 429, {
+          "Retry-After": String(lim.retryAfterSec),
+        });
+      }
       const body = (await req.json().catch(() => ({}))) as { slot?: string };
       const slot = body.slot === "stealth" ? "stealth" : "fly";
       const { account, token } = await getOrCreateDemoCustomer(slot);
@@ -627,8 +673,8 @@ export async function handleRequest(req: Request): Promise<Response> {
         const body = (await req.json()) as { message?: string };
         const text = (body.message || "").trim();
         if (!text) return json({ error: "message is required" }, 400);
-        if (text.length > 4000) {
-          return json({ error: "message exceeds 4000 character limit" }, 400);
+        if (text.length > 2000) {
+          return json({ error: "message exceeds 2000 character limit" }, 400);
         }
         const out = await runContractorTurn({
           auth,
@@ -688,11 +734,9 @@ export async function handleRequest(req: Request): Promise<Response> {
         const qid = safeSegment(qtStatusMatch[1]);
         const body = (await req.json()) as { status?: QuoteStatus; notes?: string };
         const allowed: QuoteStatus[] = [
-          "draft",
-          "proposed",
-          "countered",
           "accepted",
           "declined",
+          "countered",
         ];
         if (!body.status || !allowed.includes(body.status)) {
           return json({ error: "Valid quote status is required" }, 400);
@@ -803,17 +847,24 @@ export async function handleRequest(req: Request): Promise<Response> {
 
       const delProdMatch = pathname.match(/^\/api\/tenant\/deliverables\/([^/]+)\/produce$/);
       if (delProdMatch && req.method === "POST") {
+        const lim = produceLimiter.allow(`prod:${auth.customerId}`);
+        if (!lim.ok) {
+          return json(
+            { error: "Production rate limit reached for this workspace. Try again shortly." },
+            429,
+            { "Retry-After": String(lim.retryAfterSec) },
+          );
+        }
         const did = safeSegment(delProdMatch[1]);
         const body = (await req.json().catch(() => ({}))) as {
           revisionNotes?: string;
-          productionConfig?: PartialProductionConfig;
         };
         try {
+          // Intentionally strip any tenant-supplied productionConfig
           const started = await startDeliverableProduction({
             auth,
             deliverableId: did,
             revisionNotesOverride: body.revisionNotes,
-            productionConfig: body.productionConfig,
           });
           if (store.getThread(started.deliverable.threadId)) {
             store.appendMessage({
@@ -838,11 +889,15 @@ export async function handleRequest(req: Request): Promise<Response> {
           return json({ ok: true, ...started }, 202);
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
-          const code = msg.includes("not found")
-            ? 404
-            : msg.includes("Only public HTTPS") || msg.includes("Blocked")
-              ? 400
-              : 409;
+          const statusCode = (err as { statusCode?: number }).statusCode;
+          const code =
+            statusCode === 402 || msg.includes("engagement_fee_required")
+              ? 402
+              : msg.includes("not found")
+                ? 404
+                : msg.includes("Only public HTTPS") || msg.includes("Blocked")
+                  ? 400
+                  : 409;
           return json({ error: msg }, code);
         }
       }
@@ -862,10 +917,32 @@ export async function handleRequest(req: Request): Promise<Response> {
         return json({ interactions: store.listInteractions(50) });
       }
 
+      const tMediaMetaMatch = pathname.match(/^\/api\/tenant\/media\/([^/]+)\/meta$/);
+      if (tMediaMetaMatch && req.method === "GET") {
+        let slug: string;
+        try {
+          slug = safeSegment(tMediaMetaMatch[1]);
+        } catch {
+          return json({ error: "Invalid media slug" }, 400);
+        }
+        const meta = store.lookupMediaMetaBySlug(slug);
+        if (!meta) return json({ error: "Media metadata not found" }, 404);
+        return json({ ok: true, ...meta });
+      }
+
       const tMediaMatch = pathname.match(/^\/api\/tenant\/media\/([^/]+)\/(.+)$/);
       if (tMediaMatch && req.method === "GET") {
-        const slug = safeSegment(tMediaMatch[1]);
-        const relParts = tMediaMatch[2].split("/");
+        let slug: string;
+        let relParts: string[];
+        try {
+          slug = safeSegment(tMediaMatch[1]);
+          relParts = tMediaMatch[2].split("/").map(safeSegment);
+        } catch {
+          return json({ error: "Forbidden media path" }, 403);
+        }
+        if (!ALLOWED_TENANT_MEDIA_PATHS.has(relParts.join("/"))) {
+          return json({ error: "Forbidden media path" }, 403);
+        }
         return serveFileWithRange(
           path.join(getTenantMediaDir(auth.customerId), slug),
           relParts,
@@ -1002,7 +1079,8 @@ export async function handleRequest(req: Request): Promise<Response> {
         customerId: cid,
         email: "owner@studio.local",
         brandName: cid,
-        role: "customer" as const,
+        role: "owner" as const,
+        authVia: "owner" as const,
         jti: "owner_clip_upload",
       };
       const store = openCustomerStore(ownerAuth);
@@ -1037,7 +1115,8 @@ export async function handleRequest(req: Request): Promise<Response> {
         customerId: cid,
         email: "owner@studio.local",
         brandName: cid,
-        role: "customer" as const,
+        role: "owner" as const,
+        authVia: "owner" as const,
         jti: "owner_assemble",
       };
       try {
@@ -1074,10 +1153,8 @@ export async function handleRequest(req: Request): Promise<Response> {
 
     return json({ error: "Not found" }, 404);
   } catch (err) {
-    return json(
-      { error: err instanceof Error ? err.message : String(err) },
-      500,
-    );
+    console.error("[server] unhandled error:", err);
+    return json({ error: "Internal server error" }, 500);
   }
 }
 

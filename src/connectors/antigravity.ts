@@ -15,24 +15,48 @@ export const ANTIGRAVITY_QUOTA_BANNER_RE =
 export const ANTIGRAVITY_QUOTA_STOP_REASON_RE =
   /(?:quota|rate[_ -]?limit|resource[_ -]?exhausted|usage[_ -]?limit)/i;
 
-const STRIPPED_ENV_KEYS = new Set([
-  "GEMINI_API_KEY",
-  "GOOGLE_API_KEY",
-  "GOOGLE_APPLICATION_CREDENTIALS",
-  "GOOGLE_CLOUD_PROJECT",
-  "GOOGLE_CLOUD_LOCATION",
-  "GOOGLE_CLOUD_QUOTA_PROJECT",
-  "GOOGLE_GENAI_USE_VERTEXAI",
-  "GCLOUD_PROJECT",
-  "CLOUDSDK_CORE_PROJECT",
-  "AGY_ACP_CCPA_PROJECT",
-  "AGY_ACP_ENABLE_OAUTH",
-  "AGY_ACP_FORCE_FILE_STORAGE",
-  "AGY_ADC_AUTH",
-  "AGY_CLI_DISABLE_AUTO_UPDATE",
-  "BROWSER",
-  "PYTHONUNBUFFERED",
+const ALLOWED_ACP_ENV_KEYS = new Set([
+  "PATH",
+  "HOME",
+  "USER",
+  "LOGNAME",
+  "LANG",
+  "LC_ALL",
+  "TZ",
+  "TERM",
+  "TMPDIR",
+  "NODE_ENV",
+  "XDG_CONFIG_HOME",
+  "XDG_CACHE_HOME",
+  "XDG_DATA_HOME",
+  "GEMINI_CLI_HOME",
+  "ANTIGRAVITY_HOME",
 ]);
+
+/**
+ * Minimal explicit env allowlist for the ACP subprocess so sensitive Sprite secrets
+ * (OWNER_TOKEN, SESSION_SIGNING_SECRET, SPRITE_GATEWAY_SECRET, etc.) are never inherited.
+ */
+export function buildSanitizedAcpEnv(
+  baseEnv: Record<string, string | undefined> = process.env,
+  opts?: { home?: string; tmpDir?: string; sslCertFile?: string },
+): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const key of ALLOWED_ACP_ENV_KEYS) {
+    const val = baseEnv[key];
+    if (val !== undefined) {
+      env[key] = val;
+    }
+  }
+  if (opts?.home) env.GEMINI_HOME = opts.home;
+  if (opts?.tmpDir) env.TMPDIR = opts.tmpDir;
+  env.AGY_CLI_DISABLE_AUTO_UPDATE = "true";
+  env.PYTHONUNBUFFERED = "1";
+  env.SSH_CONNECTION = "127.0.0.1 0 127.0.0.1 0";
+  env.AGY_ACP_FORCE_FILE_STORAGE = "1";
+  if (opts?.sslCertFile) env.SSL_CERT_FILE = opts.sslCertFile;
+  return env;
+}
 
 function getDataRoot(): string {
   return path.resolve(process.env.DATA_ROOT || path.join(process.cwd(), "data"));
@@ -151,21 +175,14 @@ export async function callAntigravityAcp(params: {
   const tmpDir = path.join(acpDir, "tmp");
   await fs.mkdir(tmpDir, { recursive: true, mode: 0o700 });
 
-  const env: Record<string, string> = {};
-  for (const [k, v] of Object.entries(process.env)) {
-    if (v !== undefined && !STRIPPED_ENV_KEYS.has(k)) {
-      env[k] = v;
-    }
-  }
-  env.GEMINI_HOME = home;
-  env.TMPDIR = tmpDir;
-  env.AGY_CLI_DISABLE_AUTO_UPDATE = "true";
-  env.PYTHONUNBUFFERED = "1";
-  env.SSH_CONNECTION = "127.0.0.1 0 127.0.0.1 0";
-  env.AGY_ACP_FORCE_FILE_STORAGE = "1";
-  if (await fileExists("/etc/ssl/certs/ca-certificates.crt")) {
-    env.SSL_CERT_FILE = "/etc/ssl/certs/ca-certificates.crt";
-  }
+  const sslCertFile = (await fileExists("/etc/ssl/certs/ca-certificates.crt"))
+    ? "/etc/ssl/certs/ca-certificates.crt"
+    : undefined;
+  const env = buildSanitizedAcpEnv(process.env, {
+    home,
+    tmpDir,
+    sslCertFile,
+  });
 
   const proc = Bun.spawn(
     [
