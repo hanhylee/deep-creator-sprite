@@ -84,14 +84,14 @@ const BRAND_MCP_TOOLS = [
     description:
       "Public read-only portfolio: inspect the active creator's public profile, live local weather, today's weather-matched outfit, and standard indie UGC contractor rate card.",
     inputSchema: { type: "object", properties: {} },
-    annotations: READ_ONLY_TOOL_ANNOTATIONS,
+    annotations: { ...READ_ONLY_TOOL_ANNOTATIONS, title: "Get Creator Profile" },
   },
   {
     name: "list_my_threads",
     description:
       "[Requires Customer Auth] List discussion threads strictly inside your authenticated brand workspace.",
     inputSchema: { type: "object", properties: {} },
-    annotations: READ_ONLY_TOOL_ANNOTATIONS,
+    annotations: { ...READ_ONLY_TOOL_ANNOTATIONS, title: "List Brand Threads" },
   },
   {
     name: "talk_to_creator",
@@ -116,14 +116,14 @@ const BRAND_MCP_TOOLS = [
       },
       required: ["message"],
     },
-    annotations: CONVERSATION_TOOL_ANNOTATIONS,
+    annotations: { ...CONVERSATION_TOOL_ANNOTATIONS, title: "Message Creator" },
   },
   {
     name: "get_my_context_layer",
     description:
       "[Requires Customer Auth] Inspect your isolated brand profile, extracted talking points, quotes, deliverables, and interaction audit log.",
     inputSchema: { type: "object", properties: {} },
-    annotations: READ_ONLY_TOOL_ANNOTATIONS,
+    annotations: { ...READ_ONLY_TOOL_ANNOTATIONS, title: "Get Brand Workspace" },
   },
   {
     name: "get_my_render_job",
@@ -134,7 +134,7 @@ const BRAND_MCP_TOOLS = [
       properties: { jobId: { type: "string" } },
       required: ["jobId"],
     },
-    annotations: READ_ONLY_TOOL_ANNOTATIONS,
+    annotations: { ...READ_ONLY_TOOL_ANNOTATIONS, title: "Get Render Job Status" },
   },
 ];
 

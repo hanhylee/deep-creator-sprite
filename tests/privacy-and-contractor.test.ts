@@ -1432,6 +1432,7 @@ describe("Deterministic Multi-Tenant Privacy, Contractor Lifecycle & Recovery", 
         tools: Array<{
           name: string;
           annotations?: {
+            title?: string;
             readOnlyHint?: boolean;
             destructiveHint?: boolean;
             idempotentHint?: boolean;
@@ -1443,15 +1444,17 @@ describe("Deterministic Multi-Tenant Privacy, Contractor Lifecycle & Recovery", 
     expect(ownerListTools.length).toBe(9);
     expect(ownerListTools.filter((t) => t.name.startsWith("owner_")).length).toBe(4);
 
-    // 2b. Brand read-only tools expose readOnlyHint: true; talk_to_creator marks readOnlyHint: false, destructiveHint: false
+    // 2b. Brand read-only tools expose readOnlyHint: true + title; talk_to_creator marks readOnlyHint: false, destructiveHint: false + title
     const byName = new Map(ownerListTools.map((t) => [t.name, t]));
-    for (const roName of [
-      "get_creator_profile",
-      "list_my_threads",
-      "get_my_context_layer",
-      "get_my_render_job",
-    ]) {
+    const expectedReadOnlyTitles: Record<string, string> = {
+      get_creator_profile: "Get Creator Profile",
+      list_my_threads: "List Brand Threads",
+      get_my_context_layer: "Get Brand Workspace",
+      get_my_render_job: "Get Render Job Status",
+    };
+    for (const [roName, title] of Object.entries(expectedReadOnlyTitles)) {
       expect(byName.get(roName)?.annotations).toEqual({
+        title,
         readOnlyHint: true,
         destructiveHint: false,
         idempotentHint: true,
@@ -1459,6 +1462,7 @@ describe("Deterministic Multi-Tenant Privacy, Contractor Lifecycle & Recovery", 
       });
     }
     expect(byName.get("talk_to_creator")?.annotations).toEqual({
+      title: "Message Creator",
       readOnlyHint: false,
       destructiveHint: false,
       idempotentHint: false,
