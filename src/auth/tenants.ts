@@ -17,6 +17,8 @@ export interface AuthContext {
   email: string;
   brandName: string;
   jti?: string;
+  authVia?: "session" | "gateway" | "owner";
+  fundedDeliverableId?: string;
 }
 
 function getDataRoot(): string {
@@ -36,7 +38,12 @@ const gatewaySecretCache = new Map<string, string>();
  */
 export async function getGatewaySecret(): Promise<string> {
   const fromEnv = process.env.SPRITE_GATEWAY_SECRET?.trim();
-  if (fromEnv) return fromEnv;
+  if (fromEnv) {
+    if (fromEnv.length < 32) {
+      throw new Error("SPRITE_GATEWAY_SECRET must be at least 32 characters");
+    }
+    return fromEnv;
+  }
 
   const root = getDataRoot();
   const cached = gatewaySecretCache.get(root);
@@ -45,7 +52,7 @@ export async function getGatewaySecret(): Promise<string> {
   const secretPath = path.join(root, ".gateway.secret");
   try {
     const raw = (await fs.readFile(secretPath, "utf-8")).trim();
-    if (raw.length >= 16) {
+    if (raw.length >= 32) {
       gatewaySecretCache.set(root, raw);
       return raw;
     }
@@ -55,9 +62,13 @@ export async function getGatewaySecret(): Promise<string> {
 
 async function getSigningKey(): Promise<Buffer> {
   if (process.env.SESSION_SIGNING_SECRET) {
+    const secret = process.env.SESSION_SIGNING_SECRET.trim();
+    if (secret.length < 32) {
+      throw new Error("SESSION_SIGNING_SECRET must be at least 32 characters");
+    }
     return crypto
       .createHash("sha256")
-      .update(process.env.SESSION_SIGNING_SECRET)
+      .update(secret)
       .digest();
   }
   const root = getDataRoot();
@@ -159,18 +170,71 @@ export async function getAuthDb(): Promise<Database> {
   return db;
 }
 
-function hashPassword(password: string): string {
-  const salt = crypto.randomBytes(16).toString("hex");
-  const derived = crypto.scryptSync(password, salt, 32).toString("hex");
-  return `scrypt$${salt}$${derived}`;
+const SCRYPT_N = 32768;
+const SCRYPT_R = 8;
+const SCRYPT_P = 1;
+const SCRYPT_MAXMEM = 64 * 1024 * 1024;
+const SCRYPT_KEYLEN = 32;
+
+function scryptAsync(
+  password: string,
+  salt: string,
+  keylen: number,
+  options: crypto.ScryptOptions,
+): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    crypto.scrypt(password, salt, keylen, options, (err, derivedKey) => {
+      if (err) reject(err);
+      else resolve(derivedKey);
+    });
+  });
 }
 
-function verifyPassword(password: string, stored: string): boolean {
+async function hashPassword(password: string): Promise<string> {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const derived = await scryptAsync(password, salt, SCRYPT_KEYLEN, {
+    N: SCRYPT_N,
+    r: SCRYPT_R,
+    p: SCRYPT_P,
+    maxmem: SCRYPT_MAXMEM,
+  });
+  return `scrypt$${SCRYPT_N}$${salt}$${derived.toString("hex")}`;
+}
+
+async function verifyPassword(password: string, stored: string): Promise<boolean> {
   const parts = stored.split("$");
-  if (parts.length !== 3 || parts[0] !== "scrypt") return false;
-  const [, salt, hex] = parts;
-  const derived = crypto.scryptSync(password, salt, 32);
+  if (parts[0] !== "scrypt") return false;
+  let costN = 16384;
+  let salt = "";
+  let hex = "";
+  if (parts.length === 4) {
+    costN = Number.parseInt(parts[1], 10);
+    if (
+      !Number.isInteger(costN) ||
+      costN < 16384 ||
+      costN > 131072 ||
+      (costN & (costN - 1)) !== 0
+    ) {
+      return false;
+    }
+    salt = parts[2];
+    hex = parts[3];
+  } else if (parts.length === 3) {
+    salt = parts[1];
+    hex = parts[2];
+  } else {
+    return false;
+  }
+  if (!salt || !hex || hex.length % 2 !== 0) return false;
   const expected = Buffer.from(hex, "hex");
+  if (expected.length !== SCRYPT_KEYLEN) return false;
+  const maxmem = Math.max(SCRYPT_MAXMEM, 256 * costN * SCRYPT_R);
+  const derived = await scryptAsync(password, salt, SCRYPT_KEYLEN, {
+    N: costN,
+    r: SCRYPT_R,
+    p: SCRYPT_P,
+    maxmem,
+  });
   if (derived.length !== expected.length) return false;
   return crypto.timingSafeEqual(derived, expected);
 }
@@ -213,8 +277,10 @@ export async function signToken(payload: {
 }
 
 export async function verifyToken(token: string): Promise<AuthContext | null> {
-  if (!token || !token.includes(".")) return null;
-  const [encoded, sig] = token.split(".");
+  if (!token) return null;
+  const parts = token.split(".");
+  if (parts.length !== 2) return null;
+  const [encoded, sig] = parts;
   if (!encoded || !sig) return null;
   const key = await getSigningKey();
   const expected = crypto
@@ -252,6 +318,7 @@ export async function verifyToken(token: string): Promise<AuthContext | null> {
       email: parsed.email || "",
       brandName: parsed.brandName || "",
       jti: parsed.jti,
+      authVia: "session",
     };
   } catch {
     return null;
@@ -278,8 +345,8 @@ export async function registerCustomer(params: {
   const brandUrl = (params.brandUrl || "").trim();
   if (!email || !email.includes("@")) throw new Error("Valid email is required");
   if (!brandName) throw new Error("Brand name is required");
-  if (!params.password || params.password.length < 6) {
-    throw new Error("Password must be at least 6 characters");
+  if (!params.password || params.password.length < 12) {
+    throw new Error("Password must be at least 12 characters");
   }
 
   const db = await getAuthDb();
@@ -292,7 +359,7 @@ export async function registerCustomer(params: {
 
   const customerId = makeCustomerId(brandName);
   const createdAt = new Date().toISOString();
-  const pwHash = hashPassword(params.password);
+  const pwHash = await hashPassword(params.password);
   db.query(
     "INSERT INTO customers (customer_id, email, brand_name, brand_url, password_hash, created_at) VALUES (?, ?, ?, ?, ?, ?)",
   ).run(customerId, email, brandName, brandUrl, pwHash, createdAt);
@@ -330,7 +397,7 @@ export async function loginCustomer(params: {
       }
     | null;
 
-  if (!row || !verifyPassword(params.password, row.password_hash)) {
+  if (!row || !(await verifyPassword(params.password, row.password_hash))) {
     throw new Error("Invalid email or password");
   }
 
@@ -435,15 +502,24 @@ export function parseCookie(req: Request, name: string): string | null {
  * Payload: `{ customerId, email, brandName, ts }` (60s replay window).
  */
 export function signProxyAuthHeader(
-  payload: { customerId: string; email: string; brandName: string; ts?: number },
+  payload: {
+    customerId: string;
+    email: string;
+    brandName: string;
+    fundedDeliverableId?: string;
+    ts?: number;
+  },
   secret: string,
 ): string {
-  const body = {
+  const body: Record<string, unknown> = {
     customerId: payload.customerId,
     email: payload.email,
     brandName: payload.brandName,
     ts: payload.ts ?? Math.floor(Date.now() / 1000),
   };
+  if (payload.fundedDeliverableId) {
+    body.fundedDeliverableId = payload.fundedDeliverableId;
+  }
   const encoded = Buffer.from(JSON.stringify(body), "utf-8").toString("base64url");
   const sig = crypto
     .createHmac("sha256", secret)
@@ -456,8 +532,10 @@ export function verifyProxyAuthHeader(
   header: string | null,
   secret = process.env.SPRITE_GATEWAY_SECRET?.trim() || "",
 ): AuthContext | null {
-  if (!secret || !header || !header.includes(".")) return null;
-  const [encoded, sig] = header.split(".");
+  if (!secret || secret.length < 32 || !header) return null;
+  const parts = header.split(".");
+  if (parts.length !== 2) return null;
+  const [encoded, sig] = parts;
   if (!encoded || !sig) return null;
   const expected = crypto
     .createHmac("sha256", secret)
@@ -469,17 +547,30 @@ export function verifyProxyAuthHeader(
   try {
     const parsed = JSON.parse(
       Buffer.from(encoded, "base64url").toString("utf-8"),
-    ) as { customerId?: string; email?: string; brandName?: string; ts?: number };
+    ) as {
+      customerId?: string;
+      email?: string;
+      brandName?: string;
+      fundedDeliverableId?: string;
+      ts?: number;
+    };
     const now = Math.floor(Date.now() / 1000);
     if (!parsed.ts || Math.abs(now - parsed.ts) > 60) return null;
     if (!parsed.customerId || !/^cust_[a-z0-9-]+_[a-f0-9]{8}$/.test(parsed.customerId)) {
       return null;
     }
+    const fundedDeliverableId =
+      typeof parsed.fundedDeliverableId === "string" &&
+      parsed.fundedDeliverableId.trim().length > 0
+        ? parsed.fundedDeliverableId.trim()
+        : undefined;
     return {
       role: "customer",
       customerId: parsed.customerId,
       email: parsed.email || "",
       brandName: parsed.brandName || "Partner Brand",
+      authVia: "gateway",
+      ...(fundedDeliverableId ? { fundedDeliverableId } : {}),
     };
   } catch {
     return null;
@@ -490,7 +581,7 @@ export function verifyProxyAuthHeader(
  * Deterministic Authentication Extractor:
  * Resolves verified customer identity ONLY from:
  * 1. HMAC-signed `X-Creator-Proxy-Auth` (when `SPRITE_GATEWAY_SECRET` is configured), OR
- * 2. Cryptographically signed Bearer token / HttpOnly cookie.
+ * 2. Cryptographically signed Bearer token / HttpOnly cookie (rejected when REQUIRE_GATEWAY_AUTH=1).
  * NEVER trusts unsigned X-Customer-Id, query params, or JSON body fields.
  */
 export async function authenticateRequest(req: Request): Promise<AuthContext | null> {
@@ -499,6 +590,10 @@ export async function authenticateRequest(req: Request): Promise<AuthContext | n
     const gatewaySecret = await getGatewaySecret();
     const proxyVerified = verifyProxyAuthHeader(proxyHeader, gatewaySecret);
     if (proxyVerified) return proxyVerified;
+  }
+
+  if (process.env.REQUIRE_GATEWAY_AUTH === "1") {
+    return null;
   }
 
   const authHeader = req.headers.get("authorization") || "";

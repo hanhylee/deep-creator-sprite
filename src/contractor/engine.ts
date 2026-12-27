@@ -643,6 +643,19 @@ export async function startDeliverableProduction(params: {
   if (!existing) {
     throw new Error(`Deliverable not found: ${params.deliverableId}`);
   }
+  if (
+    params.auth.role !== "owner" &&
+    (params.auth.authVia === "gateway" || process.env.REQUIRE_GATEWAY_AUTH === "1")
+  ) {
+    if (params.auth.fundedDeliverableId !== params.deliverableId) {
+      const err = new Error(
+        "engagement_fee_required: Verified engagement deposit for this deliverable is required before starting production.",
+      ) as Error & { statusCode?: number; code?: string };
+      err.statusCode = 402;
+      err.code = "engagement_fee_required";
+      throw err;
+    }
+  }
   const acceptedQuote = store.getAcceptedQuote(existing.quoteId, existing.threadId);
   if (!acceptedQuote) {
     throw new Error(
@@ -655,15 +668,17 @@ export async function startDeliverableProduction(params: {
     );
   }
 
-  // Validate public HTTPS brollUrl up front (deterministic SSRF check)
-  const brollUrl = existing.brollUrl.trim();
-  if (brollUrl) {
-    await assertSafePublicUrl(brollUrl);
+  // Atomic synchronous claim BEFORE any async work (prevents double-start races)
+  const claim = store.claimDeliverableForProduction(existing.id);
+  if (!claim.claimed || !claim.previousStatus) {
+    throw new Error(
+      `Deliverable ${existing.id} is '${claim.previousStatus ?? existing.status}' — production cannot be claimed.`,
+    );
   }
 
   // Increment version on fresh revision, but do NOT double-increment when retrying a failed attempt of the same version
   const nextVersion =
-    existing.status === "revision_requested" && !existing.lastError
+    claim.previousStatus === "revision_requested" && !existing.lastError
       ? existing.version + 1
       : existing.version;
   const epSlug = versionedSlug(existing.episodeSlug, nextVersion);
@@ -674,60 +689,80 @@ export async function startDeliverableProduction(params: {
       ? params.revisionNotesOverride
       : existing.revisionNotes;
 
-  // Independent fresh-context Safety & Brand-Fit Reviewer Agent before production starts
-  const safetyStartedMs = Date.now();
+  let brollUrl = "";
   let safetyVerdictSummary = "Skipped (simulated failure)";
-  if (!params.simulateFailure) {
-    const review = await runSafetyReviewerAgent({
-      title: existing.title,
-      hookAngle: existing.brief?.hookAngle,
-      proofPoints: existing.brief?.keyProofPoints,
-      stylingNotes: existing.brief?.stylingNotes,
-      revisionNotes: effectiveRevisionNotes,
-    });
-    if (!review.approved) {
-      throw new Error(
-        `Production blocked by independent safety reviewer (${review.category}): ${review.reason}`,
-      );
+  let safetyDurationMs = 0;
+  let cast!: CastProfile;
+  let prodConfig!: ProductionConfig;
+  let outfit = "";
+  let job!: PersistedRenderJob;
+  let producing!: TenantDeliverable;
+
+  try {
+    // Validate public HTTPS brollUrl up front (deterministic SSRF check)
+    brollUrl = existing.brollUrl.trim();
+    if (brollUrl) {
+      await assertSafePublicUrl(brollUrl);
     }
-    safetyVerdictSummary = `Approved (${review.category}): ${review.reason}`;
+
+    // Independent fresh-context Safety & Brand-Fit Reviewer Agent before production starts
+    const safetyStartedMs = Date.now();
+    if (!params.simulateFailure) {
+      const review = await runSafetyReviewerAgent({
+        title: existing.title,
+        hookAngle: existing.brief?.hookAngle,
+        proofPoints: existing.brief?.keyProofPoints,
+        stylingNotes: existing.brief?.stylingNotes,
+        revisionNotes: effectiveRevisionNotes,
+      });
+      if (!review.approved) {
+        throw new Error(
+          `Production blocked by independent safety reviewer (${review.category}): ${review.reason}`,
+        );
+      }
+      safetyVerdictSummary = `Approved (${review.category}): ${review.reason}`;
+    }
+    safetyDurationMs = Date.now() - safetyStartedMs;
+
+    const activePersonaId = await getActivePersonaId();
+    cast = await loadCastProfile(activePersonaId);
+    prodConfig = await resolveProductionConfig({
+      castDir: path.join(CAST_ROOT, cast.id),
+      override: params.productionConfig,
+    });
+    const weather = cast.bible
+      ? await fetchCityWeather(
+          cast.bible.city,
+          cast.bible.latitude,
+          cast.bible.longitude,
+        ).catch(() => null)
+      : null;
+    const weatherOutfit = pickOutfitForWeather(cast, weather);
+    outfit = resolveEffectiveOutfit(existing.brief?.stylingNotes, weatherOutfit);
+
+    job = store.createRenderJob({
+      id: jobId,
+      threadId: existing.threadId,
+      deliverableId: existing.id,
+      version: nextVersion,
+      episodeSlug: epSlug,
+      initialLog: `Queued isolated render ${jobId} (v${nextVersion}, quote ${acceptedQuote.id}, mode=${prodConfig.execution.mode}, aRoll=${prodConfig.aRoll.provider}, bRoll=${prodConfig.bRoll.provider})`,
+    });
+
+    producing = store.attachProductionJob(existing.id, {
+      episodeSlug: epSlug,
+      outfit,
+      productionConfigJson: JSON.stringify(prodConfig),
+      activeJobId: jobId,
+      quoteId: acceptedQuote.id,
+      version: nextVersion,
+      revisionNotes: effectiveRevisionNotes,
+      lastError: "",
+    });
+  } catch (err) {
+    store.rollbackDeliverableProductionClaim(existing.id, claim.previousStatus);
+    throw err;
   }
-  const safetyDurationMs = Date.now() - safetyStartedMs;
-
-  const activePersonaId = await getActivePersonaId();
-  const cast = await loadCastProfile(activePersonaId);
-  const prodConfig = await resolveProductionConfig({
-    castDir: path.join(CAST_ROOT, cast.id),
-    override: params.productionConfig,
-  });
-  const weather = cast.bible
-    ? await fetchCityWeather(
-        cast.bible.city,
-        cast.bible.latitude,
-        cast.bible.longitude,
-      ).catch(() => null)
-    : null;
-  const weatherOutfit = pickOutfitForWeather(cast, weather);
-  const outfit = resolveEffectiveOutfit(existing.brief?.stylingNotes, weatherOutfit);
-
-  const job = store.createRenderJob({
-    id: jobId,
-    threadId: existing.threadId,
-    deliverableId: existing.id,
-    version: nextVersion,
-    episodeSlug: epSlug,
-    initialLog: `Queued isolated render ${jobId} (v${nextVersion}, quote ${acceptedQuote.id}, mode=${prodConfig.execution.mode}, aRoll=${prodConfig.aRoll.provider}, bRoll=${prodConfig.bRoll.provider})`,
-  });
-
-  const producing = store.transitionDeliverableStatus(existing.id, "producing", {
-    quoteId: acceptedQuote.id,
-    version: nextVersion,
-    episodeSlug: epSlug,
-    outfit,
-    jobId,
-    revisionNotes: effectiveRevisionNotes,
-    lastError: "",
-  });
 
   void (async () => {
     const renderUsage = new UsageCollector(jobId);
@@ -1141,7 +1176,12 @@ export async function startDeliverableProduction(params: {
         appendLog: "Assembling via Deepgram Nova-3 ASR, Chromium kinetic captions, & FFmpeg -14.5 LUFS master",
       });
       const assembleStartedMs = Date.now();
-      const finalAssemble = await assembleEpisode(epDir, plan, cast.displayName);
+      const finalAssemble = await assembleEpisode(
+        epDir,
+        plan,
+        cast.displayName,
+        `@${cast.id}`,
+      );
       renderUsage.recordDeepgramStt(finalAssemble.durationSec * 2);
       renderUsage.recordSpriteRender((Date.now() - renderStartedMs) / 1000);
       nostaSteps.push({
@@ -1345,7 +1385,7 @@ export async function startDeliverableProduction(params: {
   return { job, deliverable: producing, productionConfig: prodConfig };
 }
 
-const CONTRACTOR_TOOLS = [
+export const CONTRACTOR_TOOLS = [
   {
     type: "function",
     function: {
@@ -1495,21 +1535,6 @@ const CONTRACTOR_TOOLS = [
           maxDurationSec: { type: "number" },
         },
         required: ["title", "brollUrl", "hookAngle", "keyProofPoints", "tradeoffOrCaveat"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "produce_locked_deliverable",
-      description:
-        "Launch isolated editorial 9:16 production for a deliverable that ALREADY has an accepted quote AND is in 'brief_locked' or 'revision_requested' state. Will fail if quote is not accepted or brief is not locked.",
-      parameters: {
-        type: "object",
-        properties: {
-          deliverableId: { type: "string" },
-        },
-        required: ["deliverableId"],
       },
     },
   },
@@ -1895,7 +1920,7 @@ export async function runContractorTurn(params: {
   const brand = store.getBrandProfile();
   const talkingPoints = store.listTalkingPoints(30, false);
   const quotes = store.listQuotes();
-  const acceptedQuote = store.getAcceptedQuote();
+  const acceptedQuote = store.getAcceptedQuote(undefined, params.threadId);
   const deliverables = store.listDeliverables();
   const otherThreads = store
     .listThreads()
@@ -1957,9 +1982,9 @@ HOW YOU ACTUALLY SOUND (ZERO AI ASSISTANT ENERGY):
     - Raw unedited footage add-on: **+$75 USD**.
     - (Only if a client specifically asks for performance-based deals, mention optional custom performance terms like rev-share or view milestones — default to clean flat rates.)
 - **STRICT COMMERCIAL & BRIEF CONSENT BOUNDARIES (COMMITTED STATE ONLY):**
-  - When you send a quote via \`propose_or_update_quote\`, its committed state is \`proposed\` (NOT accepted!). NEVER say "we're locked in" or "accepted" until the customer explicitly accepts it in the workspace! Instead say: "I just sent over the $500 quote card below — hit Accept on the card when you're ready to lock it in."
+  - When you send a quote via \`propose_or_update_quote\`, its committed state is \`proposed\` (NOT accepted!). NEVER say "we're locked in" or "accepted" until the customer explicitly accepts it in the workspace! Instead say: "I just sent over the quote card below — hit Accept on the card when you're ready to lock it in."
   - Current accepted quote status: ${acceptedQuote ? `ACCEPTED (${acceptedQuote.id}: $${acceptedQuote.totalUsd} USD, ${acceptedQuote.usageRightsTerm})` : "NONE ACCEPTED YET — customer must accept a quote before brief lock or production."}
-  - Before starting production, pitch a structured creative brief via \`propose_creative_brief\` (including a concrete hook, verified proof points, one honest limitation/tradeoff, public HTTPS B-roll URL, and 40–52s duration range) and tell the customer to lock the brief! Only call \`produce_locked_deliverable\` on a deliverable whose status is ALREADY \`brief_locked\` or \`revision_requested\`.
+  - Before starting production, pitch a structured creative brief via \`propose_creative_brief\` (including a concrete hook, verified proof points, one honest limitation/tradeoff, public HTTPS B-roll URL, and 40–52s duration range) and tell the customer to lock the brief! Production is launched directly by the customer from the locked brief card in the workspace (never via chat tools).
 - **TOP-PERFORMING UGC AD INSPIRATION & BOUNDED STYLING:**
   - Use \`analyze_top_ugc_ads\` whenever a client asks for high-converting ad concepts, hook inspiration, or competitor UGC teardowns — pull real winning patterns in their category and adapt them into grounded, non-shill hooks.
   - Clients can customize your wardrobe, everyday accessories, and setting **to a reasonable PG, brand-safe extent** (e.g. smart-casual blazer, cozy knit/cardigan, streetwear hoodie, rain shell, camel coat, sunglasses, tote bag, iced coffee, laptop/phone prop, café/desk/street setting). Hard NO on anything NSFW, sexual, suggestive, lingerie, swimwear, or revealing — stay warm, firm, and professional.
@@ -2220,7 +2245,7 @@ ${pineconeRecall.matches.length ? pineconeRecall.matches.map((m) => `- [${m.date
           };
           const del = store.createPitchedDeliverable({
             threadId: params.threadId,
-            quoteId: store.getAcceptedQuote()?.id,
+            quoteId: store.getAcceptedQuote(undefined, params.threadId)?.id,
             episodeSlug: slugify(title),
             title,
             brollUrl: safeUrl,
@@ -2236,34 +2261,6 @@ ${pineconeRecall.matches.length ? pineconeRecall.matches.map((m) => `- [${m.date
             deliverable: del,
             nextStep:
               "Customer must have an accepted quote AND click Lock Brief (POST /api/tenant/deliverables/:id/status -> brief_locked) before production starts.",
-          };
-        } else if (fn === "produce_locked_deliverable") {
-          const deliverableId = String(args.deliverableId || "");
-          const started = await startDeliverableProduction({
-            auth: params.auth,
-            deliverableId,
-          });
-          toolTraces.push({
-            name: fn,
-            summary: `Rendering v${started.deliverable.version} ${started.deliverable.episodeSlug} (${started.job.id})`,
-          });
-          cards.push({
-            type: "deliverable_job",
-            data: {
-              jobId: started.job.id,
-              deliverableId: started.deliverable.id,
-              version: started.deliverable.version,
-              episodeSlug: started.deliverable.episodeSlug,
-              title: started.deliverable.title,
-              outfit: started.deliverable.outfit,
-            },
-          });
-          out = {
-            jobId: started.job.id,
-            deliverableId: started.deliverable.id,
-            version: started.deliverable.version,
-            slug: started.deliverable.episodeSlug,
-            status: "producing",
           };
         } else {
           out = { error: `Unknown tool ${fn}` };
