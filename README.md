@@ -2,6 +2,8 @@
 
 **Built for Fly.io Hack-mas 2026 & Context.dev Hackmas 2026.**
 
+> **Live Production Example:** [hirechloepark.com](https://hirechloepark.com) — a live commercial UGC creator storefront and private brand workspace powered by `deep-creator-sprite` on Fly.io Sprites, paired with a Cloudflare Workers edge gateway (Clef Flash/Clef 2 triage, Google SSO, Stripe project billing) and Nosta Flows & Living Artifacts. All runtime code, schemas, and sample assets in this repository remain 100% creator-agnostic.
+
 `deep-creator-sprite` is an open-source, creator-agnostic runtime for deploying your own persistent, multi-tenant **UGC creator and independent contractor agent** on a **Fly.io Sprite** with **zero API keys on disk**.
 
 Drop in any Cast Bible under `cast/<persona-id>/` (or start with the bundled `cast/sample-creator/` example), activate it with `bun run cli use-cast --persona <id>`, attach zero-secret Fly.io Sprites Connectors, and brands can sign into cryptographically isolated workspaces to hold threaded discussions, negotiate quotes and usage rights, lock creative briefs, request versioned revisions, and receive broadcast-mastered `9:16` video cuts — backed by a **modular, composable `ProductionConfig`**, **Nosta Skills / Flows / Living Artifacts**, and **exact microdollar usage metering** for external commercial billing gateways.
