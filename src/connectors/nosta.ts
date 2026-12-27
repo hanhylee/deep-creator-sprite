@@ -94,7 +94,10 @@ function unwrapToolkit<T = Record<string, unknown>>(raw: unknown): T {
 }
 
 export async function findNostaConnector() {
-  return findConnector("nosta").catch(() => null);
+  return (
+    (await findConnector("custom_api", "nosta").catch(() => null)) ||
+    (await findConnector("custom_api", "app.nosta.dev").catch(() => null))
+  );
 }
 
 export async function checkNostaConnector(): Promise<NostaConnectorStatus> {
@@ -148,12 +151,17 @@ export async function callNostaToolkit<T = Record<string, unknown>>(
     headers["Idempotency-Key"] = opts.idempotencyKey;
   }
   try {
-    const res = await gatewayFetch("nosta", `/api/toolkits/${toolkit}/${tool}`, {
-      method,
-      headers,
-      body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-      signal: AbortSignal.timeout(opts.timeoutMs ?? 25_000),
-    });
+    const res = await gatewayFetch(
+      "custom_api",
+      `/api/toolkits/${toolkit}/${tool}`,
+      {
+        method,
+        headers,
+        body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+        signal: AbortSignal.timeout(opts.timeoutMs ?? 25_000),
+      },
+      "nosta",
+    );
     const text = await res.text();
     if (!res.ok) {
       return { ok: false, status: res.status, error: text.slice(0, 300) };
@@ -253,7 +261,7 @@ async function uploadNostaMediaFile(params: {
       slot: "ship",
     });
     const res = await gatewayFetch(
-      "nosta",
+      "custom_api",
       `/api/media/${encodeURIComponent(params.ticket)}/${encodeURIComponent(params.name)}?${qs}`,
       {
         method: "PUT",
@@ -264,6 +272,7 @@ async function uploadNostaMediaFile(params: {
         body: new Uint8Array(bytes),
         signal: AbortSignal.timeout(45_000),
       },
+      "nosta",
     );
     if (!res.ok) return null;
     const raw = (await res.json().catch(() => ({}))) as {
