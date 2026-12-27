@@ -201,7 +201,6 @@ export async function startNostaProductionFlow(params: {
         ticket: params.episodeSlug.slice(0, 80),
         endState: `Deliver verified 9:16 editorial cut v${params.version} passing -14.5 LUFS audio and multimodal Vision QA.`,
         spec: params.briefSummary.slice(0, 4000),
-        labels: ["ugc-creator", "brand-cut"],
         values: {
           customerId: params.customerId,
           deliverableId: params.deliverableId,
@@ -316,10 +315,10 @@ export function buildDeliverableArtifactHtml(params: {
 }): string {
   const mediaGrid = [
     params.videoUrl
-      ? `<div class="card"><h3>Master 9:16 Cut</h3><video controls playsinline preload="metadata" ${params.coverUrl ? `poster="${escapeHtml(params.coverUrl)}"` : ""} src="${escapeHtml(params.videoUrl)}" style="width:100%;max-width:340px;border-radius:12px;background:#0b0b0c"></video></div>`
+      ? `<section class="card"><h2>Master 9:16 Cut</h2><video controls playsinline preload="metadata" ${params.coverUrl ? `poster="${escapeHtml(params.coverUrl)}"` : ""} src="${escapeHtml(params.videoUrl)}" class="cut-video"></video></section>`
       : "",
     params.qaBeatsUrl
-      ? `<div class="card"><h3>6-Panel Vision QA Sheet</h3><img src="${escapeHtml(params.qaBeatsUrl)}" alt="6-panel Vision QA contact sheet" style="width:100%;border-radius:10px;border:1px solid var(--border,#e5e5e5)"/></div>`
+      ? `<section class="card"><h2>6-Panel Vision QA Sheet</h2><img src="${escapeHtml(params.qaBeatsUrl)}" alt="6-panel Vision QA contact sheet" class="qa-img"/></section>`
       : "",
   ]
     .filter(Boolean)
@@ -331,52 +330,54 @@ export function buildDeliverableArtifactHtml(params: {
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
 <title>${escapeHtml(params.brandName)} — ${escapeHtml(params.title)} (v${params.version})</title>
+<link rel="stylesheet" href="_nosta/kit.css"/>
 <style>
-  :root { --bg:#fafafa; --surface:#ffffff; --ink:#111111; --muted:#5a5a62; --border:#e6e6ea; --accent:#111111; --ok:#0f766e; }
-  body { margin:0; padding:24px; background:var(--bg); color:var(--ink); font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; line-height:1.5; }
+  body { margin:0; padding:24px; background:var(--ground); color:var(--ink); font-family:var(--font); line-height:1.5; }
   .wrap { max-width:980px; margin:0 auto; display:grid; gap:18px; }
   .head { background:var(--surface); border:1px solid var(--border); border-radius:14px; padding:20px 22px; display:flex; flex-wrap:wrap; justify-content:space-between; gap:12px; align-items:center; }
   .kicker { font-size:11px; text-transform:uppercase; letter-spacing:.08em; color:var(--muted); font-weight:600; }
   h1 { margin:4px 0 0; font-size:20px; letter-spacing:-.02em; }
-  .badge { display:inline-flex; align-items:center; padding:5px 10px; border-radius:999px; font-size:12px; font-weight:600; background:#ecfdf5; color:var(--ok); border:1px solid #a7f3d0; }
+  .badge { display:inline-flex; align-items:center; padding:5px 10px; border-radius:999px; font-size:12px; font-weight:600; background:var(--surface); color:var(--good); border:1px solid var(--good); }
   .kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:12px; }
   .kpi { background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:14px 16px; }
   .kpi .lbl { font-size:11px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); }
-  .kpi .val { font-size:20px; font-weight:700; margin-top:4px; font-variant-numeric:tabular-nums; }
+  .kpi .val { font-size:20px; font-weight:700; margin-top:4px; font-variant-numeric:tabular-nums; font-family:var(--font-mono); }
   .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); gap:16px; }
   .card { background:var(--surface); border:1px solid var(--border); border-radius:14px; padding:18px 20px; }
-  .card h3 { margin:0 0 10px; font-size:14px; letter-spacing:-.01em; }
+  .card h2 { margin:0 0 10px; font-size:15px; letter-spacing:-.01em; }
   .meta { font-size:13px; color:var(--muted); margin:0 0 8px; }
-  .transcript { font-size:14px; white-space:pre-wrap; margin:0; color:#1f2328; }
+  .transcript { font-size:14px; white-space:pre-wrap; margin:0; color:var(--ink); }
+  .cut-video { width:100%; max-width:340px; border-radius:12px; background:var(--ink); }
+  .qa-img { width:100%; border-radius:10px; border:1px solid var(--border); }
 </style>
 </head>
 <body>
-  <div class="wrap">
-    <div class="head">
+  <main class="wrap">
+    <header class="head">
       <div>
         <div class="kicker">${escapeHtml(params.creatorName)} · ${escapeHtml(params.brandName)} · Cut v${params.version}</div>
         <h1>${escapeHtml(params.title)}</h1>
       </div>
       <span class="badge">${escapeHtml(params.qaVerdict)}</span>
-    </div>
-    <div class="kpis">
+    </header>
+    <section class="kpis">
       <div class="kpi"><div class="lbl">Duration</div><div class="val">${params.durationSec.toFixed(1)}s</div></div>
       <div class="kpi"><div class="lbl">Loudness</div><div class="val">${params.lufs !== null ? `${params.lufs.toFixed(2)} LUFS` : "n/a"}</div></div>
       <div class="kpi"><div class="lbl">True Peak</div><div class="val">${params.truePeak !== null ? `${params.truePeak.toFixed(2)} dBTP` : "n/a"}</div></div>
       <div class="kpi"><div class="lbl">Dead Silences</div><div class="val">${params.silenceCount}</div></div>
-    </div>
+    </section>
     ${mediaGrid ? `<div class="grid">${mediaGrid}</div>` : ""}
-    <div class="card">
-      <h3>Evidence &amp; QA Summary</h3>
+    <section class="card">
+      <h2>Evidence &amp; QA Summary</h2>
       <p class="meta"><strong>Vision QA:</strong> ${escapeHtml(params.qaSummary)}</p>
       <p class="meta"><strong>Wardrobe:</strong> ${escapeHtml(params.outfit)}</p>
       ${params.brollUrl ? `<p class="meta"><strong>Live Receipt URL:</strong> ${escapeHtml(params.brollUrl)}</p>` : ""}
-    </div>
-    <div class="card">
-      <h3>Verified Spoken Transcript</h3>
+    </section>
+    <section class="card">
+      <h2>Verified Spoken Transcript</h2>
       <p class="transcript">${escapeHtml(params.transcript)}</p>
-    </div>
-  </div>
+    </section>
+  </main>
 </body>
 </html>`;
 }
