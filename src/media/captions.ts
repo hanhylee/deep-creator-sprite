@@ -402,12 +402,13 @@ export async function captureWebBroll(params: {
   const safeUrl = await assertSafePublicUrl(params.url);
 
   const egress = await startSafeEgressProxy();
-  const browser = await (await getChromium()).launch({
-    headless: true,
-    proxy: { server: egress.url, bypass: "<-loopback>" },
-    args: ["--disable-quic"],
-  });
+  let browser: Awaited<ReturnType<Awaited<ReturnType<typeof getChromium>>["launch"]>> | null = null;
   try {
+    browser = await (await getChromium()).launch({
+      headless: true,
+      proxy: { server: egress.url, bypass: "<-loopback>" },
+      args: ["--disable-quic"],
+    });
     const context = await browser.newContext({
       viewport: { width: 540, height: 960 },
       deviceScaleFactor: 2,
@@ -438,7 +439,7 @@ export async function captureWebBroll(params: {
     await page.screenshot({ path: params.outPngPath, fullPage: false });
     return { path: params.outPngPath, pageTitle };
   } finally {
-    await browser.close();
+    await browser?.close();
     await egress.close();
   }
 }
@@ -476,11 +477,7 @@ export async function captureScrollingWebBroll(params: {
   await fs.mkdir(rawVideoDir, { recursive: true });
 
   const egress = await startSafeEgressProxy();
-  const browser = await (await getChromium()).launch({
-    headless: true,
-    proxy: { server: egress.url, bypass: "<-loopback>" },
-    args: ["--disable-quic"],
-  });
+  let browser: Awaited<ReturnType<Awaited<ReturnType<typeof getChromium>>["launch"]>> | null = null;
   let rawVideoPath: string | null = null;
   let pageTitle = "";
   let finalUrl = safeUrl.toString();
@@ -489,6 +486,11 @@ export async function captureScrollingWebBroll(params: {
   const sections: MultiSectionWebCapture["sections"] = [];
 
   try {
+    browser = await (await getChromium()).launch({
+      headless: true,
+      proxy: { server: egress.url, bypass: "<-loopback>" },
+      args: ["--disable-quic"],
+    });
     const context = await browser.newContext({
       viewport: { width: 540, height: 960 },
       deviceScaleFactor: 1,
@@ -589,7 +591,7 @@ export async function captureScrollingWebBroll(params: {
       rawVideoPath = await vid.path();
     }
   } finally {
-    await browser.close();
+    await browser?.close();
     await egress.close();
   }
 
@@ -664,12 +666,13 @@ export async function captureMultiSectionWebBroll(params: {
   await fs.mkdir(params.outDir, { recursive: true });
 
   const egress = await startSafeEgressProxy();
-  const browser = await (await getChromium()).launch({
-    headless: true,
-    proxy: { server: egress.url, bypass: "<-loopback>" },
-    args: ["--disable-quic"],
-  });
+  let browser: Awaited<ReturnType<Awaited<ReturnType<typeof getChromium>>["launch"]>> | null = null;
   try {
+    browser = await (await getChromium()).launch({
+      headless: true,
+      proxy: { server: egress.url, bypass: "<-loopback>" },
+      args: ["--disable-quic"],
+    });
     const context = await browser.newContext({
       viewport: { width: 540, height: 960 },
       deviceScaleFactor: 2,
@@ -757,7 +760,7 @@ export async function captureMultiSectionWebBroll(params: {
       visibleExcerpt: extracted.bodyText,
     };
   } finally {
-    await browser.close();
+    await browser?.close();
     await egress.close();
   }
 }

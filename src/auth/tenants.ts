@@ -354,7 +354,7 @@ export async function registerCustomer(params: {
     .query("SELECT customer_id FROM customers WHERE email = ?")
     .get(email);
   if (existing) {
-    throw new Error("An account with this email already exists — please sign in.");
+    throw new Error("Unable to create account with those credentials");
   }
 
   const customerId = makeCustomerId(brandName);
