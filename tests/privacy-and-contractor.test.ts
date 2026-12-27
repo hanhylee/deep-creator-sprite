@@ -1427,9 +1427,43 @@ describe("Deterministic Multi-Tenant Privacy, Contractor Lifecycle & Recovery", 
       body: { jsonrpc: "2.0", id: 204, method: "tools/list" },
     });
     expect(ownerList.status).toBe(200);
-    const ownerListTools = (ownerList.json.result as { tools: Array<{ name: string }> }).tools;
+    const ownerListTools = (
+      ownerList.json.result as {
+        tools: Array<{
+          name: string;
+          annotations?: {
+            readOnlyHint?: boolean;
+            destructiveHint?: boolean;
+            idempotentHint?: boolean;
+            openWorldHint?: boolean;
+          };
+        }>;
+      }
+    ).tools;
     expect(ownerListTools.length).toBe(9);
     expect(ownerListTools.filter((t) => t.name.startsWith("owner_")).length).toBe(4);
+
+    // 2b. Brand read-only tools expose readOnlyHint: true; talk_to_creator marks readOnlyHint: false, destructiveHint: false
+    const byName = new Map(ownerListTools.map((t) => [t.name, t]));
+    for (const roName of [
+      "get_creator_profile",
+      "list_my_threads",
+      "get_my_context_layer",
+      "get_my_render_job",
+    ]) {
+      expect(byName.get(roName)?.annotations).toEqual({
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      });
+    }
+    expect(byName.get("talk_to_creator")?.annotations).toEqual({
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    });
 
     // 3. initialize echoes 2025-06-18 / 2025-03-26, defaults to 2025-06-18, and returns generic serverInfo.name (or MCP_SERVER_NAME)
     const initDefault = await reqJson("/mcp", {
