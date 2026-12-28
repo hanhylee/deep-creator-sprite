@@ -36,6 +36,7 @@ import {
   checkBufferConnector,
   checkContextDevConnector,
   getGitHubUser,
+  uploadEpisodeToBox,
 } from "../connectors/services.ts";
 import {
   getTenantJob,
@@ -1133,6 +1134,56 @@ export async function handleRequest(req: Request): Promise<Response> {
         const msg = err instanceof Error ? err.message : String(err);
         return json({ error: msg }, msg.includes("not found") ? 404 : 409);
       }
+    }
+
+    const ownerExportBoxMatch = pathname.match(
+      /^\/api\/owner\/tenants\/([^/]+)\/deliverables\/([^/]+)\/export-box$/,
+    );
+    if (ownerExportBoxMatch && req.method === "POST") {
+      if (!(await authenticateOwner(req))) {
+        return json({ error: "Owner token required" }, 403);
+      }
+      const cid = safeSegment(ownerExportBoxMatch[1]);
+      const did = safeSegment(ownerExportBoxMatch[2]);
+      const store = openCustomerStore({
+        customerId: cid,
+        email: "owner@studio.local",
+        brandName: cid,
+        role: "owner",
+      });
+      const del = store.getDeliverable(did);
+      if (!del) return json({ error: "Deliverable not found" }, 404);
+      const epSlug = safeSegment(del.episodeSlug);
+      const epDir = path.join(getTenantMediaDir(cid), epSlug);
+      const candidates = ["final.mp4", "qa-beats.png", "qa-audio.json", "captions.srt"];
+      const existingFiles: string[] = [];
+      for (const name of candidates) {
+        const fp = path.join(epDir, name);
+        try {
+          await fs.access(fp);
+          existingFiles.push(fp);
+        } catch {
+          // optional file not present
+        }
+      }
+      if (existingFiles.length === 0) {
+        return json({ error: "No rendered deliverable files found to export" }, 409);
+      }
+      const result = await uploadEpisodeToBox(`${cid}-${epSlug}`, existingFiles);
+      if (!result.ok) {
+        return json(result, 503);
+      }
+      return json(
+        {
+          ok: true,
+          customerId: cid,
+          deliverableId: did,
+          episodeSlug: epSlug,
+          uploaded: result.uploaded,
+          detail: result.detail,
+        },
+        200,
+      );
     }
 
     if (pathname === "/api/checkpoints" && req.method === "GET") {

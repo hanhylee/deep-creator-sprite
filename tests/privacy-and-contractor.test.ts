@@ -1587,4 +1587,98 @@ describe("Deterministic Multi-Tenant Privacy, Contractor Lifecycle & Recovery", 
       else process.env.PUBLIC_WORKSPACE_URL = prevWorkspaceUrl;
     }
   });
+
+  test("Zero-secret Box Sprites connector export endpoint and delivery.boxExport config", async () => {
+    const ownerTok = await getOwnerToken();
+    const authBox = {
+      role: "customer" as const,
+      customerId: "cust_box_a1b2c3d4",
+      email: "box@brand-box.test",
+      brandName: "Box Brand",
+    };
+    const storeBox = openCustomerStore(authBox);
+    const thr = storeBox.createThread({ title: "Box Delivery Thread" });
+    const del = storeBox.createPitchedDeliverable({
+      threadId: thr.id,
+      episodeSlug: "2026-12-27-box-cut-v1",
+      title: "Box Cut",
+      brollUrl: "https://example.com",
+      outfit: "Rain Shell",
+      brief: {
+        hookAngle: "Hook",
+        keyProofPoints: ["Proof"],
+        tradeoffOrCaveat: "Caveat",
+        brollUrl: "https://example.com",
+        targetDurationSec: 45,
+        minDurationSec: 40,
+        maxDurationSec: 52,
+      },
+    });
+    const epDir = path.join(getTenantMediaDir(authBox.customerId), del.episodeSlug);
+    fs.mkdirSync(epDir, { recursive: true });
+    fs.writeFileSync(path.join(epDir, "final.mp4"), Buffer.from("fake-mp4-bytes"));
+    fs.writeFileSync(path.join(epDir, "captions.srt"), "1\n00:00:00,000 --> 00:00:01,000\nHello\n");
+
+    // 1. Unauthorized call rejected with 403
+    const unauth = await reqJson(
+      `/api/owner/tenants/${authBox.customerId}/deliverables/${del.id}/export-box`,
+      { method: "POST" },
+    );
+    expect(unauth.status).toBe(403);
+
+    // 2. Loopback fake Fly.io Sprites Gateway verifies zero-secret Box folder + file upload
+    const boxCalls: Array<{ method: string; path: string }> = [];
+    let gwPort = 0;
+    const fakeGateway = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      async fetch(req: Request): Promise<Response> {
+        const u = new URL(req.url);
+        if (u.pathname === "/v1/gateway/list") {
+          return Response.json({
+            connections: [
+              {
+                id: "box_conn_test",
+                provider: "box",
+                display_name: "Box",
+                gateway_base_url: `http://127.0.0.1:${gwPort}/v1/gateway/box/box_conn_test`,
+              },
+            ],
+            restricted: [],
+            available: [],
+          });
+        }
+        boxCalls.push({ method: req.method, path: u.pathname });
+        if (u.pathname.endsWith("/2.0/folders")) {
+          return Response.json({ id: "folder_999" }, { status: 201 });
+        }
+        if (u.pathname.endsWith("/api/2.0/files/content")) {
+          return Response.json({ entries: [{ id: "file_1" }] }, { status: 201 });
+        }
+        return new Response("not found", { status: 404 });
+      },
+    });
+    gwPort = fakeGateway.port ?? 0;
+
+    const prevGwOrigin = process.env.SPRITE_GATEWAY_ORIGIN;
+    process.env.SPRITE_GATEWAY_ORIGIN = `http://127.0.0.1:${gwPort}`;
+    try {
+      const okRes = await reqJson(
+        `/api/owner/tenants/${authBox.customerId}/deliverables/${del.id}/export-box`,
+        {
+          method: "POST",
+          headers: { "X-Owner-Token": ownerTok },
+        },
+      );
+      expect(okRes.status).toBe(200);
+      expect(okRes.json.ok).toBe(true);
+      expect(okRes.json.uploaded).toEqual(["final.mp4", "captions.srt"]);
+      expect(boxCalls.some((c) => c.path.endsWith("/2.0/folders"))).toBe(true);
+      expect(boxCalls.filter((c) => c.path.endsWith("/api/2.0/files/content")).length).toBe(2);
+    } finally {
+      fakeGateway.stop(true);
+      if (prevGwOrigin === undefined) delete process.env.SPRITE_GATEWAY_ORIGIN;
+      else process.env.SPRITE_GATEWAY_ORIGIN = prevGwOrigin;
+    }
+  });
 });

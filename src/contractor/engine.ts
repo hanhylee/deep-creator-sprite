@@ -20,6 +20,7 @@ import {
   scrapeContextUrl,
   searchContext,
   synthesizeSpeechDeepgram,
+  uploadEpisodeToBox,
   upsertEpisodeMemory,
 } from "../connectors/services.ts";
 import {
@@ -1291,6 +1292,40 @@ export async function startDeliverableProduction(params: {
         appendLog: `READY: ${finalAssemble.durationSec}s · ${finalAssemble.audioCheck.integrated_lufs} LUFS · ${finalAssemble.audioCheck.true_peak_dbtp} dBTP · silences=${finalAssemble.audioCheck.silence_windows.length} · QA=${qa.verdict} · raw=$${usageSummary.rawTotalUsd.toFixed(4)}${nostaArtifactUrl ? ` · Nosta=${nostaArtifactUrl}` : ""}`,
       });
 
+      let boxExportResult: { ok: boolean; uploaded: string[]; detail: string } | null = null;
+      if (prodConfig.delivery.boxExport) {
+        const candidateFiles = [
+          path.join(epDir, "final.mp4"),
+          path.join(epDir, "qa-beats.png"),
+          path.join(epDir, "qa-audio.json"),
+          path.join(epDir, "captions.srt"),
+        ];
+        const existingBoxFiles: string[] = [];
+        for (const fp of candidateFiles) {
+          try {
+            await fs.access(fp);
+            existingBoxFiles.push(fp);
+          } catch {
+            // optional artifact absent
+          }
+        }
+        if (existingBoxFiles.length > 0) {
+          boxExportResult = await uploadEpisodeToBox(
+            `${params.auth.customerId}-${epSlug}`,
+            existingBoxFiles,
+          ).catch((err) => ({
+            ok: false,
+            uploaded: [],
+            detail: `Box export warning: ${err instanceof Error ? err.message : String(err)}`,
+          }));
+          if (boxExportResult.ok) {
+            store.updateRenderJob(jobId, {
+              appendLog: `Box connector export: ${boxExportResult.detail}`,
+            });
+          }
+        }
+      }
+
       const mergedEvidence: Record<string, unknown> = {
         ...(evidence
           ? {
@@ -1306,6 +1341,14 @@ export async function startDeliverableProduction(params: {
                 flowId: nostaFlow.flowId,
                 flowUrl: nostaFlow.flowUrl,
                 ...(nostaArtifactUrl ? { artifactUrl: nostaArtifactUrl } : {}),
+              },
+            }
+          : {}),
+        ...(boxExportResult?.ok
+          ? {
+              box: {
+                uploaded: boxExportResult.uploaded,
+                detail: boxExportResult.detail,
               },
             }
           : {}),
