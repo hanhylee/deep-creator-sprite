@@ -21,10 +21,13 @@ This repo is an **MCP-first, zero-LLM-API-cost Fly.io Sprite** designed to be in
 
 Never store API keys on the Sprite or in chat. Give the user the direct Fly.io Dashboard setup links scoped to label `creator-agent` (no LLM API key needed!):
 - **Deepgram** (Nova-3 ASR + Aura-2 TTS): `https://fly.io/dashboard/<org>/sprites/connectors/new?type=deepgram&sprite=deep-creator-sprite`
-- **Pinecone** (Semantic episode continuity memory): `https://fly.io/dashboard/<org>/sprites/connectors/new?type=pinecone&sprite=deep-creator-sprite`
-- **Exa** (Live local/niche research): `https://fly.io/dashboard/<org>/sprites/connectors/new?type=exa&sprite=deep-creator-sprite`
-- **GitHub** (OAuth log sync): `https://fly.io/dashboard/<org>/sprites/connectors/new?type=github&sprite=deep-creator-sprite`
-- **Box** (Optional OAuth export): `https://fly.io/dashboard/<org>/sprites/connectors/new?type=box&sprite=deep-creator-sprite`
+- **Pinecone** (Per-customer isolated semantic memory): `https://fly.io/dashboard/<org>/sprites/connectors/new?type=pinecone&sprite=deep-creator-sprite`
+- **OpenRouter** (Reasoning fallback, safety critic & fail-closed Vision QA): `https://fly.io/dashboard/<org>/sprites/connectors/new?type=openrouter&sprite=deep-creator-sprite`
+- **Context.dev** (`custom_api`, live web search & clean Markdown scraping): `https://fly.io/dashboard/<org>/sprites/connectors/new?type=custom_api&sprite=deep-creator-sprite`
+- **GitHub** (OAuth episode & log sync): `https://fly.io/dashboard/<org>/sprites/connectors/new?type=github&sprite=deep-creator-sprite`
+- **Buffer** (`custom_api`, scheduled social distribution & live telemetry): `https://fly.io/dashboard/<org>/sprites/connectors/new?type=custom_api&sprite=deep-creator-sprite`
+- **Nosta** (`custom_api`, Flows & Living Artifacts): `https://fly.io/dashboard/<org>/sprites/connectors/new?type=custom_api&sprite=deep-creator-sprite`
+- **Box** (Optional OAuth deliverable export): `https://fly.io/dashboard/<org>/sprites/connectors/new?type=box&sprite=deep-creator-sprite`
 
 ## 3. Connect Your Coding Agent via MCP
 

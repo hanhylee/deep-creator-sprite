@@ -42,21 +42,30 @@ export const GATEWAY_ORIGIN =
   process.env.SPRITE_GATEWAY_ORIGIN?.replace(/\/$/, "") ||
   "http://sprite.internal";
 
-let cachedList: { fetchedAt: number; data: GatewayListResponse } | null = null;
+export function getGatewayOrigin(): string {
+  return (
+    process.env.SPRITE_GATEWAY_ORIGIN?.replace(/\/$/, "") ||
+    "http://sprite.internal"
+  );
+}
+
+let cachedList: { origin: string; fetchedAt: number; data: GatewayListResponse } | null = null;
 const CACHE_TTL_MS = 15_000;
 
 export async function discoverConnectors(
   forceRefresh = false,
 ): Promise<GatewayListResponse> {
+  const origin = getGatewayOrigin();
   if (
     !forceRefresh &&
     cachedList &&
+    cachedList.origin === origin &&
     Date.now() - cachedList.fetchedAt < CACHE_TTL_MS
   ) {
     return cachedList.data;
   }
 
-  const res = await fetch(`${GATEWAY_ORIGIN}/v1/gateway/list`, {
+  const res = await fetch(`${origin}/v1/gateway/list`, {
     headers: { Accept: "application/json" },
     signal: AbortSignal.timeout(8_000),
   });
@@ -71,7 +80,7 @@ export async function discoverConnectors(
     restricted: raw.restricted ?? [],
     available: raw.available ?? [],
   };
-  cachedList = { fetchedAt: Date.now(), data };
+  cachedList = { origin, fetchedAt: Date.now(), data };
   return data;
 }
 

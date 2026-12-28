@@ -42,6 +42,7 @@ export interface ProductionConfig {
   };
   delivery: {
     nostaSync: boolean;
+    boxExport: boolean;
   };
 }
 
@@ -82,6 +83,7 @@ export const DEFAULT_PRODUCTION_CONFIG: ProductionConfig = {
   },
   delivery: {
     nostaSync: true,
+    boxExport: true,
   },
 };
 
@@ -183,8 +185,13 @@ export function mergeProductionConfig(
     if (layer.qa) {
       out.qa.gate = pickEnum(layer.qa.gate, VALID_QA, out.qa.gate);
     }
-    if (layer.delivery && typeof layer.delivery.nostaSync === "boolean") {
-      out.delivery.nostaSync = layer.delivery.nostaSync;
+    if (layer.delivery) {
+      if (typeof layer.delivery.nostaSync === "boolean") {
+        out.delivery.nostaSync = layer.delivery.nostaSync;
+      }
+      if (typeof layer.delivery.boxExport === "boolean") {
+        out.delivery.boxExport = layer.delivery.boxExport;
+      }
     }
   }
 

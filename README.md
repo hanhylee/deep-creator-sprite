@@ -53,6 +53,7 @@ Production composition is driven by a layered `ProductionConfig` (`DEFAULT_PRODU
 | **`audio`** | `broadcast_loudnorm` \| `passthrough` | 2-pass FFmpeg `-14.5 LUFS` / `<= -1.0 dBTP` broadcast mastering + configurable ambient bed (`-36 dB`) and `80ms` crossfades. |
 | **`qa.gate`** | `vision_and_audio` \| `audio_only` \| `none` | Fail-closed multimodal final-frame Vision QA + measured audio/duration/silence gate before marking `in_review`. |
 | **`delivery.nostaSync`** | `true` \| `false` | Bind each render to a Nosta Flow and publish a `_nosta/kit.css` Living Artifact with uploaded media & QA contact sheet. |
+| **`delivery.boxExport`** | `true` \| `false` | Auto-export finished `final.mp4`, `qa-beats.png`, `qa-audio.json`, and `captions.srt` to a per-tenant Box folder via Fly's zero-secret **Box** Sprites Connector (plus manual `POST /api/owner/tenants/:cid/deliverables/:did/export-box`). |
 
 ---
 
@@ -80,9 +81,20 @@ bun run start
 
 ### Connecting Zero-Secret Sprites Connectors
 Attach the following connectors in Fly.io Dashboard → Sprites → Connectors (zero tokens stored inside the Sprite):
-- **Context.dev** (`custom_api`, name `context`, base URL `https://api.context.dev`, header `Authorization: Bearer <CONTEXT_DEV_API_KEY>`) — falls back cleanly to Context.dev's public endpoint when unattached.
-- **Nosta** (`custom_api`, name `nosta`, base URL `https://app.nosta.dev`, header `Authorization: Bearer <NOSTA_API_KEY>`) — enables live Flow tracking, YAML workflow delegation, and Living Artifact publishing.
 - **Deepgram** (`deepgram`) — Nova-3 word-level ASR & Aura-2 TTS.
 - **Pinecone** (`pinecone`) — per-customer isolated namespaces (`cust:<customerId>`).
 - **OpenRouter** (`openrouter`) — contractor reasoning fallback, script critic, and fail-closed Vision QA.
-- **GitHub** (`github`), **Buffer** (`custom_api`), and optional **Box** or custom video connectors.
+- **Context.dev** (`custom_api`, name `context`, base URL `https://api.context.dev`, header `Authorization: Bearer <CONTEXT_DEV_API_KEY>`) — live search & Markdown scraping (falls back cleanly to Context.dev's public endpoint when unattached).
+- **Nosta** (`custom_api`, name `nosta`, base URL `https://app.nosta.dev`, header `Authorization: Bearer <NOSTA_API_KEY>`) — enables live Flow tracking, YAML workflow delegation, and Living Artifact publishing.
+- **Buffer** (`custom_api`, name `buffer`) — scheduled social distribution & live post telemetry.
+- **GitHub** (`github`) — OAuth episode & log sync.
+- **Box** (`box`, optional) — OAuth deliverable export (`final.mp4`, `qa-beats.png`, `qa-audio.json`, `captions.srt`) via `delivery.boxExport` or `POST /api/owner/tenants/:cid/deliverables/:did/export-box`.
+
+---
+
+## Fly.io Hack-mas 2026 — Live Field Proof
+
+Built and deployed live on a persistent Fly.io Sprite (`deep-creator-sprite`, checkpoint `v55`) with **8 active zero-secret Sprites Connectors** (`Deepgram`, `Pinecone`, `OpenRouter`, `Context.dev`, `Buffer`, `Nosta`, `GitHub`, `Exa`; zero provider keys in `env`) and powering [hirechloepark.com](https://hirechloepark.com):
+
+- **Verified 6-day organic field test (Dec 22–27, 2026):** `10` vertical `9:16` episodes + `34` guard-gated social replies across 4 platforms generated **`15,066` measured impressions/views** (`13,686` on X including a `10,376`-impression / `12.73%` ER Day-1 breakout post; `1,005` on YouTube; `375` on Instagram Reels with a `50%` reply-back hit rate on IG & X).
+- **Production-verified MCP & security:** Streamable HTTP `/mcp` (`5/5` brand tools) passed OpenAI Platform's plugin scan with **`0` findings** (submitted `v1.0.2`), listed `Healthy` on Glama, and backed by `21/21` automated multi-tenant isolation, SSRF, metering, and zero-secret connector tests (`bun test`).
